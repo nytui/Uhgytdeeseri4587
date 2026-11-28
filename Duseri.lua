@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (350x340) - Target Detection + Dimmer Map + Bottom Swap Chase in Preferensi
+-- DMX Controller UI (350x340) - Target Detection + Dimmer Map + Scroll-Down Bottom Chase in Preferensi
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -254,8 +254,6 @@ local state = {
 	univBuffers = {} :: { [number]: buffer },
 	lastSendTime = {} :: { [string]: number },
 	lastSentVal = {} :: { [string]: number },
-	-- Bottom bar swap state in Preferensi (false = Action Bar, true = Chase Bar)
-	bottomChaseMode = false,
 	-- Universal Dimmer Chase state
 	chaseRunning = false,
 	chaseSession = 0,
@@ -506,6 +504,7 @@ end
 local chaseToggleBtn: TextButton
 local chaseModeBtn: TextButton
 local chaseSpeedLabel: TextLabel
+local chasePeakBtn: TextButton
 local chaseStatusLabel: TextLabel
 
 local function bumpChaseSession(): number
@@ -1047,8 +1046,8 @@ paramNextBtn.Parent = pagePref
 Instance.new("UICorner", paramNextBtn).CornerRadius = UDim.new(0, 5)
 
 local faderTrack = Instance.new("Frame")
-faderTrack.Size = UDim2.new(1, 0, 0, 36)
-faderTrack.Position = UDim2.fromOffset(0, 181)
+faderTrack.Size = UDim2.new(1, 0, 0, 34)
+faderTrack.Position = UDim2.fromOffset(0, 180)
 faderTrack.BackgroundColor3 = Color3.fromRGB(25, 30, 41)
 faderTrack.BorderSizePixel = 0
 faderTrack.Active = true
@@ -1073,130 +1072,151 @@ faderValueLabel.TextSize = 12
 faderValueLabel.TextXAlignment = Enum.TextXAlignment.Right
 faderValueLabel.Parent = faderTrack
 
---// Bagian Bawah Preferensi: Slot Swap (Action Bar <-> Chase Bar)
-local SWAP_BTN_W = 44
-local ROW_W = 334 - SWAP_BTN_W - 4 -- 286px
+--// Bagian Bawah Preferensi: Scroll ke Bawah untuk Menu Chase & Kontrol Lainnya
+local bottomScroll = Instance.new("ScrollingFrame")
+bottomScroll.Size = UDim2.new(1, 0, 0, 46)
+bottomScroll.Position = UDim2.fromOffset(0, 220)
+bottomScroll.BackgroundColor3 = Color3.fromRGB(19, 23, 32)
+bottomScroll.BorderSizePixel = 0
+bottomScroll.ScrollBarThickness = 3
+bottomScroll.CanvasSize = UDim2.fromOffset(0, 114)
+bottomScroll.Parent = pagePref
+Instance.new("UICorner", bottomScroll).CornerRadius = UDim.new(0, 6)
 
-local actionBarRow = Instance.new("Frame")
-actionBarRow.Size = UDim2.fromOffset(ROW_W, 34)
-actionBarRow.Position = UDim2.fromOffset(0, 224)
-actionBarRow.BackgroundTransparency = 1
-actionBarRow.Parent = pagePref
-
+-- Row 1 (y = 2): Zero Param | Full (255) | Select All
 local zeroBtn = Instance.new("TextButton")
-zeroBtn.Size = UDim2.fromOffset(92, 34)
-zeroBtn.Position = UDim2.fromOffset(0, 0)
+zeroBtn.Size = UDim2.fromOffset(106, 32)
+zeroBtn.Position = UDim2.fromOffset(4, 2)
 zeroBtn.BackgroundColor3 = Color3.fromRGB(48, 34, 38)
 zeroBtn.Text = "Zero Param"
 zeroBtn.TextColor3 = Color3.fromRGB(255, 165, 175)
 zeroBtn.Font = Enum.Font.GothamBold
 zeroBtn.TextSize = 10
 zeroBtn.BorderSizePixel = 0
-zeroBtn.Parent = actionBarRow
-Instance.new("UICorner", zeroBtn).CornerRadius = UDim.new(0, 6)
+zeroBtn.Parent = bottomScroll
+Instance.new("UICorner", zeroBtn).CornerRadius = UDim.new(0, 5)
 
 local fullBtn = Instance.new("TextButton")
-fullBtn.Size = UDim2.fromOffset(92, 34)
-fullBtn.Position = UDim2.fromOffset(97, 0)
+fullBtn.Size = UDim2.fromOffset(106, 32)
+fullBtn.Position = UDim2.fromOffset(114, 2)
 fullBtn.BackgroundColor3 = Color3.fromRGB(32, 54, 46)
 fullBtn.Text = "Full (255)"
 fullBtn.TextColor3 = Color3.fromRGB(150, 255, 195)
 fullBtn.Font = Enum.Font.GothamBold
 fullBtn.TextSize = 10
 fullBtn.BorderSizePixel = 0
-fullBtn.Parent = actionBarRow
-Instance.new("UICorner", fullBtn).CornerRadius = UDim.new(0, 6)
+fullBtn.Parent = bottomScroll
+Instance.new("UICorner", fullBtn).CornerRadius = UDim.new(0, 5)
 
 local selectAllBtn = Instance.new("TextButton")
-selectAllBtn.Size = UDim2.fromOffset(92, 34)
-selectAllBtn.Position = UDim2.fromOffset(194, 0)
+selectAllBtn.Size = UDim2.fromOffset(106, 32)
+selectAllBtn.Position = UDim2.fromOffset(224, 2)
 selectAllBtn.BackgroundColor3 = Color3.fromRGB(36, 44, 60)
 selectAllBtn.Text = "Select All"
 selectAllBtn.TextColor3 = Color3.fromRGB(210, 225, 248)
 selectAllBtn.Font = Enum.Font.GothamBold
 selectAllBtn.TextSize = 10
 selectAllBtn.BorderSizePixel = 0
-selectAllBtn.Parent = actionBarRow
-Instance.new("UICorner", selectAllBtn).CornerRadius = UDim.new(0, 6)
+selectAllBtn.Parent = bottomScroll
+Instance.new("UICorner", selectAllBtn).CornerRadius = UDim.new(0, 5)
 
-local chaseBarRow = Instance.new("Frame")
-chaseBarRow.Size = UDim2.fromOffset(ROW_W, 34)
-chaseBarRow.Position = UDim2.fromOffset(0, 224)
-chaseBarRow.BackgroundTransparency = 1
-chaseBarRow.Visible = false
-chaseBarRow.Parent = pagePref
-
+-- Row 2 (y = 40): Menu Chase (CHASE | Mode | - | Speed | +)
 chaseToggleBtn = Instance.new("TextButton")
-chaseToggleBtn.Size = UDim2.fromOffset(58, 34)
-chaseToggleBtn.Position = UDim2.fromOffset(0, 0)
+chaseToggleBtn.Size = UDim2.fromOffset(62, 32)
+chaseToggleBtn.Position = UDim2.fromOffset(4, 40)
 chaseToggleBtn.BackgroundColor3 = Color3.fromRGB(42, 95, 65)
 chaseToggleBtn.Text = "CHASE"
 chaseToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 chaseToggleBtn.Font = Enum.Font.GothamBold
 chaseToggleBtn.TextSize = 10
 chaseToggleBtn.BorderSizePixel = 0
-chaseToggleBtn.Parent = chaseBarRow
-Instance.new("UICorner", chaseToggleBtn).CornerRadius = UDim.new(0, 6)
+chaseToggleBtn.Parent = bottomScroll
+Instance.new("UICorner", chaseToggleBtn).CornerRadius = UDim.new(0, 5)
 
 chaseModeBtn = Instance.new("TextButton")
-chaseModeBtn.Size = UDim2.fromOffset(72, 34)
-chaseModeBtn.Position = UDim2.fromOffset(62, 0)
+chaseModeBtn.Size = UDim2.fromOffset(78, 32)
+chaseModeBtn.Position = UDim2.fromOffset(70, 40)
 chaseModeBtn.BackgroundColor3 = Color3.fromRGB(34, 44, 62)
 chaseModeBtn.Text = "Chase"
 chaseModeBtn.TextColor3 = Color3.fromRGB(140, 220, 255)
 chaseModeBtn.Font = Enum.Font.GothamBold
 chaseModeBtn.TextSize = 10
 chaseModeBtn.BorderSizePixel = 0
-chaseModeBtn.Parent = chaseBarRow
-Instance.new("UICorner", chaseModeBtn).CornerRadius = UDim.new(0, 6)
+chaseModeBtn.Parent = bottomScroll
+Instance.new("UICorner", chaseModeBtn).CornerRadius = UDim.new(0, 5)
 
 local chaseSlowBtn = Instance.new("TextButton")
-chaseSlowBtn.Size = UDim2.fromOffset(26, 34)
-chaseSlowBtn.Position = UDim2.fromOffset(138, 0)
+chaseSlowBtn.Size = UDim2.fromOffset(28, 32)
+chaseSlowBtn.Position = UDim2.fromOffset(152, 40)
 chaseSlowBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
 chaseSlowBtn.Text = "-"
 chaseSlowBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
 chaseSlowBtn.Font = Enum.Font.GothamBold
 chaseSlowBtn.TextSize = 13
 chaseSlowBtn.BorderSizePixel = 0
-chaseSlowBtn.Parent = chaseBarRow
-Instance.new("UICorner", chaseSlowBtn).CornerRadius = UDim.new(0, 6)
+chaseSlowBtn.Parent = bottomScroll
+Instance.new("UICorner", chaseSlowBtn).CornerRadius = UDim.new(0, 5)
 
 chaseSpeedLabel = Instance.new("TextLabel")
-chaseSpeedLabel.Size = UDim2.fromOffset(86, 34)
-chaseSpeedLabel.Position = UDim2.fromOffset(168, 0)
-chaseSpeedLabel.BackgroundColor3 = Color3.fromRGB(22, 27, 36)
-chaseSpeedLabel.Text = "0.12s"
+chaseSpeedLabel.Size = UDim2.fromOffset(112, 32)
+chaseSpeedLabel.Position = UDim2.fromOffset(184, 40)
+chaseSpeedLabel.BackgroundColor3 = Color3.fromRGB(24, 29, 39)
+chaseSpeedLabel.Text = "0.12s (8.3Hz)"
 chaseSpeedLabel.TextColor3 = Color3.fromRGB(135, 220, 255)
 chaseSpeedLabel.Font = Enum.Font.GothamBold
 chaseSpeedLabel.TextSize = 10
 chaseSpeedLabel.BorderSizePixel = 0
-chaseSpeedLabel.Parent = chaseBarRow
-Instance.new("UICorner", chaseSpeedLabel).CornerRadius = UDim.new(0, 6)
+chaseSpeedLabel.Parent = bottomScroll
+Instance.new("UICorner", chaseSpeedLabel).CornerRadius = UDim.new(0, 5)
 
 local chaseFastBtn = Instance.new("TextButton")
-chaseFastBtn.Size = UDim2.fromOffset(26, 34)
-chaseFastBtn.Position = UDim2.fromOffset(258, 0)
+chaseFastBtn.Size = UDim2.fromOffset(28, 32)
+chaseFastBtn.Position = UDim2.fromOffset(300, 40)
 chaseFastBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
 chaseFastBtn.Text = "+"
 chaseFastBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
 chaseFastBtn.Font = Enum.Font.GothamBold
 chaseFastBtn.TextSize = 13
 chaseFastBtn.BorderSizePixel = 0
-chaseFastBtn.Parent = chaseBarRow
-Instance.new("UICorner", chaseFastBtn).CornerRadius = UDim.new(0, 6)
+chaseFastBtn.Parent = bottomScroll
+Instance.new("UICorner", chaseFastBtn).CornerRadius = UDim.new(0, 5)
 
-local bottomSwapBtn = Instance.new("TextButton")
-bottomSwapBtn.Size = UDim2.fromOffset(SWAP_BTN_W, 34)
-bottomSwapBtn.Position = UDim2.fromOffset(290, 224)
-bottomSwapBtn.BackgroundColor3 = Color3.fromRGB(52, 66, 92)
-bottomSwapBtn.Text = "Swap"
-bottomSwapBtn.TextColor3 = Color3.fromRGB(175, 225, 255)
-bottomSwapBtn.Font = Enum.Font.GothamBold
-bottomSwapBtn.TextSize = 10
-bottomSwapBtn.BorderSizePixel = 0
-bottomSwapBtn.Parent = pagePref
-Instance.new("UICorner", bottomSwapBtn).CornerRadius = UDim.new(0, 6)
+-- Row 3 (y = 78): Lainnya (Peak Dim | Blackout | All Dim 255)
+chasePeakBtn = Instance.new("TextButton")
+chasePeakBtn.Size = UDim2.fromOffset(106, 32)
+chasePeakBtn.Position = UDim2.fromOffset(4, 78)
+chasePeakBtn.BackgroundColor3 = Color3.fromRGB(34, 44, 62)
+chasePeakBtn.Text = "Peak: 255"
+chasePeakBtn.TextColor3 = Color3.fromRGB(150, 255, 195)
+chasePeakBtn.Font = Enum.Font.GothamBold
+chasePeakBtn.TextSize = 10
+chasePeakBtn.BorderSizePixel = 0
+chasePeakBtn.Parent = bottomScroll
+Instance.new("UICorner", chasePeakBtn).CornerRadius = UDim.new(0, 5)
+
+local prefBlackoutBtn = Instance.new("TextButton")
+prefBlackoutBtn.Size = UDim2.fromOffset(106, 32)
+prefBlackoutBtn.Position = UDim2.fromOffset(114, 78)
+prefBlackoutBtn.BackgroundColor3 = Color3.fromRGB(135, 34, 42)
+prefBlackoutBtn.Text = "Blackout"
+prefBlackoutBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+prefBlackoutBtn.Font = Enum.Font.GothamBold
+prefBlackoutBtn.TextSize = 10
+prefBlackoutBtn.BorderSizePixel = 0
+prefBlackoutBtn.Parent = bottomScroll
+Instance.new("UICorner", prefBlackoutBtn).CornerRadius = UDim.new(0, 5)
+
+local prefAllFullBtn = Instance.new("TextButton")
+prefAllFullBtn.Size = UDim2.fromOffset(106, 32)
+prefAllFullBtn.Position = UDim2.fromOffset(224, 78)
+prefAllFullBtn.BackgroundColor3 = Color3.fromRGB(38, 92, 168)
+prefAllFullBtn.Text = "All Dim 255"
+prefAllFullBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+prefAllFullBtn.Font = Enum.Font.GothamBold
+prefAllFullBtn.TextSize = 10
+prefAllFullBtn.BorderSizePixel = 0
+prefAllFullBtn.Parent = bottomScroll
+Instance.new("UICorner", prefAllFullBtn).CornerRadius = UDim.new(0, 5)
 
 --// PAGE 2: REEL 2 (Deteksi Target + Peta Dimmer + Master + Patch List)
 chaseStatusLabel = Instance.new("TextLabel")
@@ -1380,18 +1400,12 @@ local function applyRatioToTargets(paramName: string, ratio: number)
 	end
 end
 
-local function refreshBottomSwapUI()
-	actionBarRow.Visible = not state.bottomChaseMode
-	chaseBarRow.Visible = state.bottomChaseMode
-	bottomSwapBtn.BackgroundColor3 = state.bottomChaseMode
-		and Color3.fromRGB(48, 92, 165)
-		or Color3.fromRGB(52, 66, 92)
-end
-
 local function refreshChaseUI()
 	local mode = CHASE_MODES[state.chaseModeIdx] or "Chase"
+	local hz = 1 / math.max(0.02, state.chaseStepDelay)
 	chaseModeBtn.Text = mode
-	chaseSpeedLabel.Text = string.format("%.2fs", state.chaseStepDelay)
+	chaseSpeedLabel.Text = string.format("%.2fs (%.1fHz)", state.chaseStepDelay, hz)
+	chasePeakBtn.Text = "Peak: " .. tostring(state.chasePeakDimmer)
 	if not state.chaseRunning then
 		local targets, explicitSel = getTargetFixtures()
 		chaseStatusLabel.Text = mode .. " OFF • " .. summarizeTargetsAndDimmers(targets, explicitSel)
@@ -1471,7 +1485,6 @@ local function refreshGridAndLabels()
 		patchDetailBox.Text = summarizeTargetsAndDimmers(targets, explicitSel) .. "\n" .. table.concat(detailLines, "\n")
 	end
 
-	refreshBottomSwapUI()
 	refreshChaseUI()
 	syncParamAndFader()
 end
@@ -1495,6 +1508,34 @@ local function clearCurrentUniverseFixtures()
 	state.activeBoxIndex = nil
 	buffer.fill(state.univBuffers[univ], 0, 0, MAX_CHANNELS)
 	refreshGridAndLabels()
+end
+
+local function triggerBlackout()
+	stopDimmerChase(false)
+	state.paramRatios.Dimmer = 0
+	state.paramRatios.Shutter = 0
+	local list = state.patchedByUniv[state.universe] or {}
+	for _, item in ipairs(list) do
+		if type(item.Profile.Dimmer) == "number" then
+			sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, 0, true)
+		end
+		if type(item.Profile.Shutter) == "number" then
+			sendChannelValue(state.universe, item.Address + item.Profile.Shutter, 0, true)
+		end
+	end
+	syncParamAndFader()
+end
+
+local function triggerAllDim255()
+	stopDimmerChase(false)
+	state.paramRatios.Dimmer = 1
+	local list = state.patchedByUniv[state.universe] or {}
+	for _, item in ipairs(list) do
+		if type(item.Profile.Dimmer) == "number" then
+			sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true)
+		end
+	end
+	syncParamAndFader()
 end
 
 do
@@ -1602,12 +1643,7 @@ selectAllBtn.MouseButton1Click:Connect(function()
 	refreshGridAndLabels()
 end)
 
-bottomSwapBtn.MouseButton1Click:Connect(function()
-	state.bottomChaseMode = not state.bottomChaseMode
-	refreshBottomSwapUI()
-end)
-
--- Universal Dimmer Chase Controls (Bottom Swap Bar in Preferensi)
+-- Bottom Scroll Chase & Extra Controls in Preferensi
 chaseToggleBtn.MouseButton1Click:Connect(function()
 	if state.chaseRunning then
 		stopDimmerChase(true)
@@ -1631,33 +1667,22 @@ chaseFastBtn.MouseButton1Click:Connect(function()
 	refreshChaseUI()
 end)
 
-blackoutBtn.MouseButton1Click:Connect(function()
-	stopDimmerChase(false)
-	state.paramRatios.Dimmer = 0
-	state.paramRatios.Shutter = 0
-	local list = state.patchedByUniv[state.universe] or {}
-	for _, item in ipairs(list) do
-		if type(item.Profile.Dimmer) == "number" then
-			sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, 0, true)
-		end
-		if type(item.Profile.Shutter) == "number" then
-			sendChannelValue(state.universe, item.Address + item.Profile.Shutter, 0, true)
-		end
+chasePeakBtn.MouseButton1Click:Connect(function()
+	if state.chasePeakDimmer == 255 then
+		state.chasePeakDimmer = 190
+	elseif state.chasePeakDimmer == 190 then
+		state.chasePeakDimmer = 128
+	else
+		state.chasePeakDimmer = 255
 	end
-	syncParamAndFader()
+	refreshChaseUI()
 end)
 
-masterFullBtn.MouseButton1Click:Connect(function()
-	stopDimmerChase(false)
-	state.paramRatios.Dimmer = 1
-	local list = state.patchedByUniv[state.universe] or {}
-	for _, item in ipairs(list) do
-		if type(item.Profile.Dimmer) == "number" then
-			sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true)
-		end
-	end
-	syncParamAndFader()
-end)
+prefBlackoutBtn.MouseButton1Click:Connect(triggerBlackout)
+prefAllFullBtn.MouseButton1Click:Connect(triggerAllDim255)
+
+blackoutBtn.MouseButton1Click:Connect(triggerBlackout)
+masterFullBtn.MouseButton1Click:Connect(triggerAllDim255)
 
 clearAllBtn.MouseButton1Click:Connect(function()
 	clearCurrentUniverseFixtures()
