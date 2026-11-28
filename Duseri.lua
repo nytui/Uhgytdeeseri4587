@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (380x400) - Full Scrollable Tabs + Chase + Shape Generator
+-- DMX Controller UI (380x400) - Responsive Click/Touch Fix + Full Scrollable Tabs + Chase + Shape
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -272,7 +272,7 @@ local state = {
 	-- Shape Generator state (Pan / Tilt)
 	shapeRunning = false,
 	shapeTypeIdx = 1,   -- 1: Circle, 2: Figure8, 3: Wave, 4: Sweep
-	shapeSpeed = 1.25,  -- cycles/rad speed multiplier
+	shapeSpeed = 1.25,
 	shapeAmpIdx = 2,    -- 1: Small, 2: Med, 3: Wide
 	shapeSpreadIdx = 2, -- 1: 0°, 2: 45°, 3: 90°
 	shapePhase = 0,
@@ -519,7 +519,6 @@ end
 local chaseToggleBtn: TextButton
 local chaseModeBtn: TextButton
 local chaseSpeedLabel: TextLabel
-local chasePeakBtn: TextButton
 local chaseStatusLabel: TextLabel
 
 local shapeToggleBtn: TextButton
@@ -798,6 +797,7 @@ end
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "DMXController380x400"
 screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 50
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = parentGui
 
@@ -808,6 +808,7 @@ mainFrame.Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2)
 mainFrame.BackgroundColor3 = Color3.fromRGB(16, 19, 26)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
+mainFrame.ZIndex = 1
 mainFrame.Parent = screenGui
 Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 10)
 
@@ -822,13 +823,16 @@ header.Size = UDim2.new(1, 0, 0, 36)
 header.BackgroundColor3 = Color3.fromRGB(23, 28, 38)
 header.BorderSizePixel = 0
 header.Active = true
+header.ZIndex = 2
 header.Parent = mainFrame
 Instance.new("UICorner", header).CornerRadius = UDim.new(0, 10)
 
 local titleLabel = Instance.new("TextLabel")
-titleLabel.Size = UDim2.new(0, 128, 1, 0)
+titleLabel.Size = UDim2.new(0, 124, 1, 0)
 titleLabel.Position = UDim2.fromOffset(10, 0)
 titleLabel.BackgroundTransparency = 1
+titleLabel.Active = false
+titleLabel.ZIndex = 3
 titleLabel.Text = "DMX 512 • 380x400"
 titleLabel.TextColor3 = Color3.fromRGB(235, 240, 250)
 titleLabel.Font = Enum.Font.GothamBold
@@ -839,8 +843,10 @@ titleLabel.Parent = header
 local addrBadge = Instance.new("TextLabel")
 addrBadge.Name = "AddrBadge"
 addrBadge.Size = UDim2.new(0, 180, 1, 0)
-addrBadge.Position = UDim2.fromOffset(138, 0)
+addrBadge.Position = UDim2.fromOffset(136, 0)
 addrBadge.BackgroundTransparency = 1
+addrBadge.Active = false
+addrBadge.ZIndex = 3
 addrBadge.Text = "U1 • Kosong"
 addrBadge.TextColor3 = Color3.fromRGB(120, 200, 255)
 addrBadge.Font = Enum.Font.GothamMedium
@@ -860,6 +866,7 @@ minBtn.Font = Enum.Font.GothamBold
 minBtn.TextSize = 14
 minBtn.BorderSizePixel = 0
 minBtn.Active = true
+minBtn.ZIndex = 4
 minBtn.Parent = header
 Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 5)
 
@@ -874,6 +881,7 @@ closeBtn.Font = Enum.Font.GothamBold
 closeBtn.TextSize = 11
 closeBtn.BorderSizePixel = 0
 closeBtn.Active = true
+closeBtn.ZIndex = 4
 closeBtn.Parent = header
 Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 5)
 
@@ -882,6 +890,8 @@ tabBar.Size = UDim2.new(1, -16, 0, 28)
 tabBar.Position = UDim2.fromOffset(8, 40)
 tabBar.BackgroundColor3 = Color3.fromRGB(22, 26, 35)
 tabBar.BorderSizePixel = 0
+tabBar.Active = true
+tabBar.ZIndex = 2
 tabBar.Parent = mainFrame
 Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 6)
 
@@ -895,6 +905,8 @@ local function makeTabBtn(text: string, xOffset: number): TextButton
 	btn.Font = Enum.Font.GothamBold
 	btn.TextSize = 11
 	btn.BorderSizePixel = 0
+	btn.Active = true
+	btn.ZIndex = 3
 	btn.Parent = tabBar
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
 	return btn
@@ -907,28 +919,35 @@ local pagesViewport = Instance.new("Frame")
 pagesViewport.Size = UDim2.new(1, -16, 0, BODY_H)
 pagesViewport.Position = UDim2.fromOffset(8, 72)
 pagesViewport.BackgroundTransparency = 1
+pagesViewport.Active = false
 pagesViewport.ClipsDescendants = true
+pagesViewport.ZIndex = 2
 pagesViewport.Parent = mainFrame
 
 local pagesTrack = Instance.new("Frame")
 pagesTrack.Size = UDim2.new(2, 0, 1, 0)
 pagesTrack.Position = UDim2.fromScale(0, 0)
 pagesTrack.BackgroundTransparency = 1
+pagesTrack.Active = false
+pagesTrack.ZIndex = 2
 pagesTrack.Parent = pagesViewport
 
 local pagePref = Instance.new("Frame")
 pagePref.Size = UDim2.new(0.5, 0, 1, 0)
 pagePref.Position = UDim2.fromScale(0, 0)
 pagePref.BackgroundTransparency = 1
+pagePref.Active = false
+pagePref.ZIndex = 2
 pagePref.Parent = pagesTrack
 
 local pageReel2 = Instance.new("Frame")
 pageReel2.Size = UDim2.new(0.5, 0, 1, 0)
 pageReel2.Position = UDim2.fromScale(0.5, 0)
 pageReel2.BackgroundTransparency = 1
+pageReel2.Active = false
+pageReel2.ZIndex = 2
 pageReel2.Parent = pagesTrack
 
---// Seluruh isi tab Preferensi bisa di-scroll ke bawah
 local prefScrollFrame = Instance.new("ScrollingFrame")
 prefScrollFrame.Name = "PrefScroll"
 prefScrollFrame.Size = UDim2.new(1, 0, 1, 0)
@@ -936,17 +955,21 @@ prefScrollFrame.Position = UDim2.fromOffset(0, 0)
 prefScrollFrame.BackgroundTransparency = 1
 prefScrollFrame.BorderSizePixel = 0
 prefScrollFrame.ScrollBarThickness = 4
-prefScrollFrame.CanvasSize = UDim2.fromOffset(0, 434)
+prefScrollFrame.ScrollingEnabled = true
+prefScrollFrame.Active = true
+prefScrollFrame.ZIndex = 2
+prefScrollFrame.CanvasSize = UDim2.fromOffset(0, 404)
 prefScrollFrame.Parent = pagePref
 
 local prefContent = Instance.new("Frame")
 prefContent.Name = "PrefContent"
-prefContent.Size = UDim2.fromOffset(BODY_W - 6, 430)
+prefContent.Size = UDim2.fromOffset(BODY_W - 6, 398)
 prefContent.Position = UDim2.fromOffset(0, 0)
 prefContent.BackgroundTransparency = 1
+prefContent.Active = false
+prefContent.ZIndex = 2
 prefContent.Parent = prefScrollFrame
 
---// Seluruh isi tab Reel 2 juga bisa di-scroll ke bawah
 local reel2ScrollFrame = Instance.new("ScrollingFrame")
 reel2ScrollFrame.Name = "Reel2Scroll"
 reel2ScrollFrame.Size = UDim2.new(1, 0, 1, 0)
@@ -954,8 +977,28 @@ reel2ScrollFrame.Position = UDim2.fromOffset(0, 0)
 reel2ScrollFrame.BackgroundTransparency = 1
 reel2ScrollFrame.BorderSizePixel = 0
 reel2ScrollFrame.ScrollBarThickness = 4
+reel2ScrollFrame.ScrollingEnabled = true
+reel2ScrollFrame.Active = true
+reel2ScrollFrame.ZIndex = 2
 reel2ScrollFrame.CanvasSize = UDim2.fromOffset(0, 326)
 reel2ScrollFrame.Parent = pageReel2
+
+local function makeActionBtn(parent: Instance, size: UDim2, pos: UDim2, bg: Color3, txt: string, fg: Color3, fontSize: number): TextButton
+	local btn = Instance.new("TextButton")
+	btn.Size = size
+	btn.Position = pos
+	btn.BackgroundColor3 = bg
+	btn.Text = txt
+	btn.TextColor3 = fg
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = fontSize
+	btn.BorderSizePixel = 0
+	btn.Active = true
+	btn.ZIndex = 4
+	btn.Parent = parent
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
+	return btn
+end
 
 local currentPageIndex = 0
 
@@ -1026,59 +1069,19 @@ do
 end
 
 --// PAGE 1: PREFERENSI (Full Scrollable Content)
-local devPrevBtn = Instance.new("TextButton")
-devPrevBtn.Size = UDim2.fromOffset(24, 24)
-devPrevBtn.Position = UDim2.fromOffset(0, 0)
-devPrevBtn.BackgroundColor3 = Color3.fromRGB(32, 38, 50)
-devPrevBtn.Text = "<"
-devPrevBtn.TextColor3 = Color3.fromRGB(220, 230, 245)
-devPrevBtn.Font = Enum.Font.GothamBold
-devPrevBtn.TextSize = 12
-devPrevBtn.BorderSizePixel = 0
-devPrevBtn.Parent = prefContent
-Instance.new("UICorner", devPrevBtn).CornerRadius = UDim.new(0, 5)
-
-local devTypeLabel = Instance.new("TextButton")
-devTypeLabel.Size = UDim2.fromOffset(142, 24)
-devTypeLabel.Position = UDim2.fromOffset(27, 0)
-devTypeLabel.BackgroundColor3 = Color3.fromRGB(26, 31, 41)
-devTypeLabel.Text = AVAILABLE_DEVICE_TYPES[state.addDeviceIdx]
-devTypeLabel.TextColor3 = Color3.fromRGB(240, 245, 255)
-devTypeLabel.Font = Enum.Font.GothamBold
-devTypeLabel.TextSize = 10
+local devPrevBtn = makeActionBtn(prefContent, UDim2.fromOffset(24, 24), UDim2.fromOffset(0, 0), Color3.fromRGB(32, 38, 50), "<", Color3.fromRGB(220, 230, 245), 12)
+local devTypeLabel = makeActionBtn(prefContent, UDim2.fromOffset(142, 24), UDim2.fromOffset(27, 0), Color3.fromRGB(26, 31, 41), AVAILABLE_DEVICE_TYPES[state.addDeviceIdx], Color3.fromRGB(240, 245, 255), 10)
 devTypeLabel.TextTruncate = Enum.TextTruncate.AtEnd
-devTypeLabel.BorderSizePixel = 0
-devTypeLabel.Parent = prefContent
-Instance.new("UICorner", devTypeLabel).CornerRadius = UDim.new(0, 5)
 
-local devNextBtn = Instance.new("TextButton")
-devNextBtn.Size = UDim2.fromOffset(24, 24)
-devNextBtn.Position = UDim2.fromOffset(172, 0)
-devNextBtn.BackgroundColor3 = Color3.fromRGB(32, 38, 50)
-devNextBtn.Text = ">"
-devNextBtn.TextColor3 = Color3.fromRGB(220, 230, 245)
-devNextBtn.Font = Enum.Font.GothamBold
-devNextBtn.TextSize = 12
-devNextBtn.BorderSizePixel = 0
-devNextBtn.Parent = prefContent
-Instance.new("UICorner", devNextBtn).CornerRadius = UDim.new(0, 5)
-
-local cntMinusBtn = Instance.new("TextButton")
-cntMinusBtn.Size = UDim2.fromOffset(20, 24)
-cntMinusBtn.Position = UDim2.fromOffset(199, 0)
-cntMinusBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
-cntMinusBtn.Text = "-"
-cntMinusBtn.TextColor3 = Color3.fromRGB(235, 242, 255)
-cntMinusBtn.Font = Enum.Font.GothamBold
-cntMinusBtn.TextSize = 12
-cntMinusBtn.BorderSizePixel = 0
-cntMinusBtn.Parent = prefContent
-Instance.new("UICorner", cntMinusBtn).CornerRadius = UDim.new(0, 5)
+local devNextBtn = makeActionBtn(prefContent, UDim2.fromOffset(24, 24), UDim2.fromOffset(172, 0), Color3.fromRGB(32, 38, 50), ">", Color3.fromRGB(220, 230, 245), 12)
+local cntMinusBtn = makeActionBtn(prefContent, UDim2.fromOffset(20, 24), UDim2.fromOffset(199, 0), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(235, 242, 255), 12)
 
 local cntLabel = Instance.new("TextLabel")
 cntLabel.Size = UDim2.fromOffset(22, 24)
 cntLabel.Position = UDim2.fromOffset(219, 0)
 cntLabel.BackgroundColor3 = Color3.fromRGB(22, 27, 36)
+cntLabel.Active = false
+cntLabel.ZIndex = 3
 cntLabel.Text = "1"
 cntLabel.TextColor3 = Color3.fromRGB(130, 220, 255)
 cntLabel.Font = Enum.Font.GothamBold
@@ -1087,46 +1090,16 @@ cntLabel.BorderSizePixel = 0
 cntLabel.Parent = prefContent
 Instance.new("UICorner", cntLabel).CornerRadius = UDim.new(0, 5)
 
-local cntPlusBtn = Instance.new("TextButton")
-cntPlusBtn.Size = UDim2.fromOffset(20, 24)
-cntPlusBtn.Position = UDim2.fromOffset(241, 0)
-cntPlusBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
-cntPlusBtn.Text = "+"
-cntPlusBtn.TextColor3 = Color3.fromRGB(235, 242, 255)
-cntPlusBtn.Font = Enum.Font.GothamBold
-cntPlusBtn.TextSize = 12
-cntPlusBtn.BorderSizePixel = 0
-cntPlusBtn.Parent = prefContent
-Instance.new("UICorner", cntPlusBtn).CornerRadius = UDim.new(0, 5)
-
-local addFixtureBtn = Instance.new("TextButton")
-addFixtureBtn.Size = UDim2.fromOffset(60, 24)
-addFixtureBtn.Position = UDim2.fromOffset(264, 0)
-addFixtureBtn.BackgroundColor3 = Color3.fromRGB(42, 130, 88)
-addFixtureBtn.Text = "+ Patch"
-addFixtureBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-addFixtureBtn.Font = Enum.Font.GothamBold
-addFixtureBtn.TextSize = 10
-addFixtureBtn.BorderSizePixel = 0
-addFixtureBtn.Parent = prefContent
-Instance.new("UICorner", addFixtureBtn).CornerRadius = UDim.new(0, 5)
-
-local univBtn = Instance.new("TextButton")
-univBtn.Size = UDim2.fromOffset(31, 24)
-univBtn.Position = UDim2.fromOffset(327, 0)
-univBtn.BackgroundColor3 = Color3.fromRGB(45, 54, 72)
-univBtn.Text = "U1"
-univBtn.TextColor3 = Color3.fromRGB(150, 215, 255)
-univBtn.Font = Enum.Font.GothamBold
-univBtn.TextSize = 10
-univBtn.BorderSizePixel = 0
-univBtn.Parent = prefContent
-Instance.new("UICorner", univBtn).CornerRadius = UDim.new(0, 5)
+local cntPlusBtn = makeActionBtn(prefContent, UDim2.fromOffset(20, 24), UDim2.fromOffset(241, 0), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(235, 242, 255), 12)
+local addFixtureBtn = makeActionBtn(prefContent, UDim2.fromOffset(60, 24), UDim2.fromOffset(264, 0), Color3.fromRGB(42, 130, 88), "+ Patch", Color3.fromRGB(255, 255, 255), 10)
+local univBtn = makeActionBtn(prefContent, UDim2.fromOffset(31, 24), UDim2.fromOffset(327, 0), Color3.fromRGB(45, 54, 72), "U1", Color3.fromRGB(150, 215, 255), 10)
 
 local patchSummaryLabel = Instance.new("TextLabel")
 patchSummaryLabel.Size = UDim2.new(1, 0, 0, 18)
 patchSummaryLabel.Position = UDim2.fromOffset(0, 27)
 patchSummaryLabel.BackgroundTransparency = 1
+patchSummaryLabel.Active = false
+patchSummaryLabel.ZIndex = 3
 patchSummaryLabel.Text = "Auto Addr: U1 Ch 1-16 (Span 16 x1)"
 patchSummaryLabel.TextColor3 = Color3.fromRGB(165, 210, 255)
 patchSummaryLabel.Font = Enum.Font.GothamMedium
@@ -1141,6 +1114,9 @@ gridFrame.Position = UDim2.fromOffset(0, 48)
 gridFrame.BackgroundColor3 = Color3.fromRGB(20, 24, 33)
 gridFrame.BorderSizePixel = 0
 gridFrame.ScrollBarThickness = 3
+gridFrame.ScrollingEnabled = true
+gridFrame.Active = true
+gridFrame.ZIndex = 3
 gridFrame.CanvasSize = UDim2.fromOffset(0, 0)
 gridFrame.Parent = prefContent
 Instance.new("UICorner", gridFrame).CornerRadius = UDim.new(0, 6)
@@ -1163,41 +1139,9 @@ gridLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
 end)
 
 -- Menu Channel / Parameter (y = 152)
-local paramPrevBtn = Instance.new("TextButton")
-paramPrevBtn.Size = UDim2.fromOffset(38, 30)
-paramPrevBtn.Position = UDim2.fromOffset(0, 152)
-paramPrevBtn.BackgroundColor3 = Color3.fromRGB(32, 38, 50)
-paramPrevBtn.Text = "◁"
-paramPrevBtn.TextColor3 = Color3.fromRGB(230, 238, 250)
-paramPrevBtn.Font = Enum.Font.GothamBold
-paramPrevBtn.TextSize = 12
-paramPrevBtn.BorderSizePixel = 0
-paramPrevBtn.Parent = prefContent
-Instance.new("UICorner", paramPrevBtn).CornerRadius = UDim.new(0, 5)
-
-local paramPillBtn = Instance.new("TextButton")
-paramPillBtn.Size = UDim2.fromOffset(278, 30)
-paramPillBtn.Position = UDim2.fromOffset(42, 152)
-paramPillBtn.BackgroundColor3 = Color3.fromRGB(28, 34, 46)
-paramPillBtn.Text = "Dimmer [Ch.8]"
-paramPillBtn.TextColor3 = Color3.fromRGB(130, 215, 255)
-paramPillBtn.Font = Enum.Font.GothamBold
-paramPillBtn.TextSize = 11
-paramPillBtn.BorderSizePixel = 0
-paramPillBtn.Parent = prefContent
-Instance.new("UICorner", paramPillBtn).CornerRadius = UDim.new(0, 5)
-
-local paramNextBtn = Instance.new("TextButton")
-paramNextBtn.Size = UDim2.fromOffset(34, 30)
-paramNextBtn.Position = UDim2.fromOffset(324, 152)
-paramNextBtn.BackgroundColor3 = Color3.fromRGB(32, 38, 50)
-paramNextBtn.Text = "▷"
-paramNextBtn.TextColor3 = Color3.fromRGB(230, 238, 250)
-paramNextBtn.Font = Enum.Font.GothamBold
-paramNextBtn.TextSize = 12
-paramNextBtn.BorderSizePixel = 0
-paramNextBtn.Parent = prefContent
-Instance.new("UICorner", paramNextBtn).CornerRadius = UDim.new(0, 5)
+local paramPrevBtn = makeActionBtn(prefContent, UDim2.fromOffset(38, 30), UDim2.fromOffset(0, 152), Color3.fromRGB(32, 38, 50), "◁", Color3.fromRGB(230, 238, 250), 12)
+local paramPillBtn = makeActionBtn(prefContent, UDim2.fromOffset(278, 30), UDim2.fromOffset(42, 152), Color3.fromRGB(28, 34, 46), "Dimmer [Ch.8]", Color3.fromRGB(130, 215, 255), 11)
+local paramNextBtn = makeActionBtn(prefContent, UDim2.fromOffset(34, 30), UDim2.fromOffset(324, 152), Color3.fromRGB(32, 38, 50), "▷", Color3.fromRGB(230, 238, 250), 12)
 
 -- Fader Nilai Channel (y = 188)
 local faderTrack = Instance.new("Frame")
@@ -1205,7 +1149,8 @@ faderTrack.Size = UDim2.new(1, 0, 0, 40)
 faderTrack.Position = UDim2.fromOffset(0, 188)
 faderTrack.BackgroundColor3 = Color3.fromRGB(25, 30, 41)
 faderTrack.BorderSizePixel = 0
-faderTrack.Active = true
+faderTrack.Active = false
+faderTrack.ZIndex = 3
 faderTrack.Parent = prefContent
 Instance.new("UICorner", faderTrack).CornerRadius = UDim.new(0, 6)
 
@@ -1213,6 +1158,8 @@ local faderFill = Instance.new("Frame")
 faderFill.Size = UDim2.new(0, 0, 1, 0)
 faderFill.BackgroundColor3 = Color3.fromRGB(58, 125, 220)
 faderFill.BorderSizePixel = 0
+faderFill.Active = false
+faderFill.ZIndex = 3
 faderFill.Parent = faderTrack
 Instance.new("UICorner", faderFill).CornerRadius = UDim.new(0, 6)
 
@@ -1220,6 +1167,8 @@ local faderValueLabel = Instance.new("TextLabel")
 faderValueLabel.Size = UDim2.new(1, -12, 1, 0)
 faderValueLabel.Position = UDim2.fromOffset(6, 0)
 faderValueLabel.BackgroundTransparency = 1
+faderValueLabel.Active = false
+faderValueLabel.ZIndex = 4
 faderValueLabel.Text = "0 (0%)"
 faderValueLabel.TextColor3 = Color3.fromRGB(245, 248, 255)
 faderValueLabel.Font = Enum.Font.GothamBold
@@ -1227,84 +1176,31 @@ faderValueLabel.TextSize = 12
 faderValueLabel.TextXAlignment = Enum.TextXAlignment.Right
 faderValueLabel.Parent = faderTrack
 
+local faderHitBtn = Instance.new("TextButton")
+faderHitBtn.Size = UDim2.new(1, 0, 1, 0)
+faderHitBtn.Position = UDim2.fromOffset(0, 0)
+faderHitBtn.BackgroundTransparency = 1
+faderHitBtn.Text = ""
+faderHitBtn.Active = true
+faderHitBtn.ZIndex = 5
+faderHitBtn.Parent = faderTrack
+
 -- Aksi Cepat (y = 235)
-local zeroBtn = Instance.new("TextButton")
-zeroBtn.Size = UDim2.fromOffset(115, 34)
-zeroBtn.Position = UDim2.fromOffset(0, 235)
-zeroBtn.BackgroundColor3 = Color3.fromRGB(48, 34, 38)
-zeroBtn.Text = "Zero Param"
-zeroBtn.TextColor3 = Color3.fromRGB(255, 165, 175)
-zeroBtn.Font = Enum.Font.GothamBold
-zeroBtn.TextSize = 10
-zeroBtn.BorderSizePixel = 0
-zeroBtn.Parent = prefContent
-Instance.new("UICorner", zeroBtn).CornerRadius = UDim.new(0, 5)
+local zeroBtn = makeActionBtn(prefContent, UDim2.fromOffset(115, 34), UDim2.fromOffset(0, 235), Color3.fromRGB(48, 34, 38), "Zero Param", Color3.fromRGB(255, 165, 175), 10)
+local fullBtn = makeActionBtn(prefContent, UDim2.fromOffset(115, 34), UDim2.fromOffset(121, 235), Color3.fromRGB(32, 54, 46), "Full (255)", Color3.fromRGB(150, 255, 195), 10)
+local selectAllBtn = makeActionBtn(prefContent, UDim2.fromOffset(116, 34), UDim2.fromOffset(242, 235), Color3.fromRGB(36, 44, 60), "Select All", Color3.fromRGB(210, 225, 248), 10)
 
-local fullBtn = Instance.new("TextButton")
-fullBtn.Size = UDim2.fromOffset(115, 34)
-fullBtn.Position = UDim2.fromOffset(121, 235)
-fullBtn.BackgroundColor3 = Color3.fromRGB(32, 54, 46)
-fullBtn.Text = "Full (255)"
-fullBtn.TextColor3 = Color3.fromRGB(150, 255, 195)
-fullBtn.Font = Enum.Font.GothamBold
-fullBtn.TextSize = 10
-fullBtn.BorderSizePixel = 0
-fullBtn.Parent = prefContent
-Instance.new("UICorner", fullBtn).CornerRadius = UDim.new(0, 5)
-
-local selectAllBtn = Instance.new("TextButton")
-selectAllBtn.Size = UDim2.fromOffset(116, 34)
-selectAllBtn.Position = UDim2.fromOffset(242, 235)
-selectAllBtn.BackgroundColor3 = Color3.fromRGB(36, 44, 60)
-selectAllBtn.Text = "Select All"
-selectAllBtn.TextColor3 = Color3.fromRGB(210, 225, 248)
-selectAllBtn.Font = Enum.Font.GothamBold
-selectAllBtn.TextSize = 10
-selectAllBtn.BorderSizePixel = 0
-selectAllBtn.Parent = prefContent
-Instance.new("UICorner", selectAllBtn).CornerRadius = UDim.new(0, 5)
-
--- Menu Chase (y = 276): CHASE | Mode | - | Speed | +
-chaseToggleBtn = Instance.new("TextButton")
-chaseToggleBtn.Size = UDim2.fromOffset(66, 34)
-chaseToggleBtn.Position = UDim2.fromOffset(0, 276)
-chaseToggleBtn.BackgroundColor3 = Color3.fromRGB(42, 95, 65)
-chaseToggleBtn.Text = "CHASE"
-chaseToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-chaseToggleBtn.Font = Enum.Font.GothamBold
-chaseToggleBtn.TextSize = 10
-chaseToggleBtn.BorderSizePixel = 0
-chaseToggleBtn.Parent = prefContent
-Instance.new("UICorner", chaseToggleBtn).CornerRadius = UDim.new(0, 5)
-
-chaseModeBtn = Instance.new("TextButton")
-chaseModeBtn.Size = UDim2.fromOffset(82, 34)
-chaseModeBtn.Position = UDim2.fromOffset(72, 276)
-chaseModeBtn.BackgroundColor3 = Color3.fromRGB(34, 44, 62)
-chaseModeBtn.Text = "Chase"
-chaseModeBtn.TextColor3 = Color3.fromRGB(140, 220, 255)
-chaseModeBtn.Font = Enum.Font.GothamBold
-chaseModeBtn.TextSize = 10
-chaseModeBtn.BorderSizePixel = 0
-chaseModeBtn.Parent = prefContent
-Instance.new("UICorner", chaseModeBtn).CornerRadius = UDim.new(0, 5)
-
-local chaseSlowBtn = Instance.new("TextButton")
-chaseSlowBtn.Size = UDim2.fromOffset(30, 34)
-chaseSlowBtn.Position = UDim2.fromOffset(160, 276)
-chaseSlowBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
-chaseSlowBtn.Text = "-"
-chaseSlowBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
-chaseSlowBtn.Font = Enum.Font.GothamBold
-chaseSlowBtn.TextSize = 14
-chaseSlowBtn.BorderSizePixel = 0
-chaseSlowBtn.Parent = prefContent
-Instance.new("UICorner", chaseSlowBtn).CornerRadius = UDim.new(0, 5)
+-- Menu Chase (y = 276)
+chaseToggleBtn = makeActionBtn(prefContent, UDim2.fromOffset(66, 34), UDim2.fromOffset(0, 276), Color3.fromRGB(42, 95, 65), "CHASE", Color3.fromRGB(255, 255, 255), 10)
+chaseModeBtn = makeActionBtn(prefContent, UDim2.fromOffset(82, 34), UDim2.fromOffset(72, 276), Color3.fromRGB(34, 44, 62), "Chase", Color3.fromRGB(140, 220, 255), 10)
+local chaseSlowBtn = makeActionBtn(prefContent, UDim2.fromOffset(30, 34), UDim2.fromOffset(160, 276), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
 
 chaseSpeedLabel = Instance.new("TextLabel")
 chaseSpeedLabel.Size = UDim2.fromOffset(126, 34)
 chaseSpeedLabel.Position = UDim2.fromOffset(196, 276)
 chaseSpeedLabel.BackgroundColor3 = Color3.fromRGB(24, 29, 39)
+chaseSpeedLabel.Active = false
+chaseSpeedLabel.ZIndex = 3
 chaseSpeedLabel.Text = "0.12s (8.3Hz)"
 chaseSpeedLabel.TextColor3 = Color3.fromRGB(135, 220, 255)
 chaseSpeedLabel.Font = Enum.Font.GothamBold
@@ -1313,59 +1209,19 @@ chaseSpeedLabel.BorderSizePixel = 0
 chaseSpeedLabel.Parent = prefContent
 Instance.new("UICorner", chaseSpeedLabel).CornerRadius = UDim.new(0, 5)
 
-local chaseFastBtn = Instance.new("TextButton")
-chaseFastBtn.Size = UDim2.fromOffset(30, 34)
-chaseFastBtn.Position = UDim2.fromOffset(328, 276)
-chaseFastBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
-chaseFastBtn.Text = "+"
-chaseFastBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
-chaseFastBtn.Font = Enum.Font.GothamBold
-chaseFastBtn.TextSize = 14
-chaseFastBtn.BorderSizePixel = 0
-chaseFastBtn.Parent = prefContent
-Instance.new("UICorner", chaseFastBtn).CornerRadius = UDim.new(0, 5)
+local chaseFastBtn = makeActionBtn(prefContent, UDim2.fromOffset(30, 34), UDim2.fromOffset(328, 276), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
 
--- Menu Shape (y = 317): SHAPE | Tipe | - | Speed | +
-shapeToggleBtn = Instance.new("TextButton")
-shapeToggleBtn.Size = UDim2.fromOffset(66, 34)
-shapeToggleBtn.Position = UDim2.fromOffset(0, 317)
-shapeToggleBtn.BackgroundColor3 = Color3.fromRGB(52, 84, 148)
-shapeToggleBtn.Text = "SHAPE"
-shapeToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-shapeToggleBtn.Font = Enum.Font.GothamBold
-shapeToggleBtn.TextSize = 10
-shapeToggleBtn.BorderSizePixel = 0
-shapeToggleBtn.Parent = prefContent
-Instance.new("UICorner", shapeToggleBtn).CornerRadius = UDim.new(0, 5)
-
-shapeTypeBtn = Instance.new("TextButton")
-shapeTypeBtn.Size = UDim2.fromOffset(82, 34)
-shapeTypeBtn.Position = UDim2.fromOffset(72, 317)
-shapeTypeBtn.BackgroundColor3 = Color3.fromRGB(34, 44, 62)
-shapeTypeBtn.Text = "Circle"
-shapeTypeBtn.TextColor3 = Color3.fromRGB(165, 225, 255)
-shapeTypeBtn.Font = Enum.Font.GothamBold
-shapeTypeBtn.TextSize = 10
-shapeTypeBtn.BorderSizePixel = 0
-shapeTypeBtn.Parent = prefContent
-Instance.new("UICorner", shapeTypeBtn).CornerRadius = UDim.new(0, 5)
-
-local shapeSlowBtn = Instance.new("TextButton")
-shapeSlowBtn.Size = UDim2.fromOffset(30, 34)
-shapeSlowBtn.Position = UDim2.fromOffset(160, 317)
-shapeSlowBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
-shapeSlowBtn.Text = "-"
-shapeSlowBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
-shapeSlowBtn.Font = Enum.Font.GothamBold
-shapeSlowBtn.TextSize = 14
-shapeSlowBtn.BorderSizePixel = 0
-shapeSlowBtn.Parent = prefContent
-Instance.new("UICorner", shapeSlowBtn).CornerRadius = UDim.new(0, 5)
+-- Menu Shape (y = 317)
+shapeToggleBtn = makeActionBtn(prefContent, UDim2.fromOffset(66, 34), UDim2.fromOffset(0, 317), Color3.fromRGB(52, 84, 148), "SHAPE", Color3.fromRGB(255, 255, 255), 10)
+shapeTypeBtn = makeActionBtn(prefContent, UDim2.fromOffset(82, 34), UDim2.fromOffset(72, 317), Color3.fromRGB(34, 44, 62), "Circle", Color3.fromRGB(165, 225, 255), 10)
+local shapeSlowBtn = makeActionBtn(prefContent, UDim2.fromOffset(30, 34), UDim2.fromOffset(160, 317), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
 
 shapeSpeedLabel = Instance.new("TextLabel")
 shapeSpeedLabel.Size = UDim2.fromOffset(126, 34)
 shapeSpeedLabel.Position = UDim2.fromOffset(196, 317)
 shapeSpeedLabel.BackgroundColor3 = Color3.fromRGB(24, 29, 39)
+shapeSpeedLabel.Active = false
+shapeSpeedLabel.ZIndex = 3
 shapeSpeedLabel.Text = "1.25x"
 shapeSpeedLabel.TextColor3 = Color3.fromRGB(150, 225, 255)
 shapeSpeedLabel.Font = Enum.Font.GothamBold
@@ -1374,60 +1230,20 @@ shapeSpeedLabel.BorderSizePixel = 0
 shapeSpeedLabel.Parent = prefContent
 Instance.new("UICorner", shapeSpeedLabel).CornerRadius = UDim.new(0, 5)
 
-local shapeFastBtn = Instance.new("TextButton")
-shapeFastBtn.Size = UDim2.fromOffset(30, 34)
-shapeFastBtn.Position = UDim2.fromOffset(328, 317)
-shapeFastBtn.BackgroundColor3 = Color3.fromOffset(36, 42, 56)
-shapeFastBtn.Text = "+"
-shapeFastBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
-shapeFastBtn.Font = Enum.Font.GothamBold
-shapeFastBtn.TextSize = 14
-shapeFastBtn.BorderSizePixel = 0
-shapeFastBtn.Parent = prefContent
-Instance.new("UICorner", shapeFastBtn).CornerRadius = UDim.new(0, 5)
+local shapeFastBtn = makeActionBtn(prefContent, UDim2.fromOffset(30, 34), UDim2.fromOffset(328, 317), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
 
--- Kontrol Shape Tambahan + Master (y = 358): Amp | Spread | Blackout
-shapeAmpBtn = Instance.new("TextButton")
-shapeAmpBtn.Size = UDim2.fromOffset(115, 34)
-shapeAmpBtn.Position = UDim2.fromOffset(0, 358)
-shapeAmpBtn.BackgroundColor3 = Color3.fromRGB(34, 44, 62)
-shapeAmpBtn.Text = "Amp:Med"
-shapeAmpBtn.TextColor3 = Color3.fromRGB(150, 255, 195)
-shapeAmpBtn.Font = Enum.Font.GothamBold
-shapeAmpBtn.TextSize = 10
-shapeAmpBtn.BorderSizePixel = 0
-shapeAmpBtn.Parent = prefContent
-Instance.new("UICorner", shapeAmpBtn).CornerRadius = UDim.new(0, 5)
-
-shapeSpreadBtn = Instance.new("TextButton")
-shapeSpreadBtn.Size = UDim2.fromOffset(115, 34)
-shapeSpreadBtn.Position = UDim2.fromOffset(121, 358)
-shapeSpreadBtn.BackgroundColor3 = Color3.fromRGB(34, 44, 62)
-shapeSpreadBtn.Text = "Ph:45°"
-shapeSpreadBtn.TextColor3 = Color3.fromRGB(255, 215, 130)
-shapeSpreadBtn.Font = Enum.Font.GothamBold
-shapeSpreadBtn.TextSize = 10
-shapeSpreadBtn.BorderSizePixel = 0
-shapeSpreadBtn.Parent = prefContent
-Instance.new("UICorner", shapeSpreadBtn).CornerRadius = UDim.new(0, 5)
-
-local prefBlackoutBtn = Instance.new("TextButton")
-prefBlackoutBtn.Size = UDim2.fromOffset(116, 34)
-prefBlackoutBtn.Position = UDim2.fromOffset(242, 358)
-prefBlackoutBtn.BackgroundColor3 = Color3.fromRGB(135, 34, 42)
-prefBlackoutBtn.Text = "Blackout"
-prefBlackoutBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-prefBlackoutBtn.Font = Enum.Font.GothamBold
-prefBlackoutBtn.TextSize = 10
-prefBlackoutBtn.BorderSizePixel = 0
-prefBlackoutBtn.Parent = prefContent
-Instance.new("UICorner", prefBlackoutBtn).CornerRadius = UDim.new(0, 5)
+-- Kontrol Shape Tambahan + Master (y = 358)
+shapeAmpBtn = makeActionBtn(prefContent, UDim2.fromOffset(115, 34), UDim2.fromOffset(0, 358), Color3.fromRGB(34, 44, 62), "Amp:Med", Color3.fromRGB(150, 255, 195), 10)
+shapeSpreadBtn = makeActionBtn(prefContent, UDim2.fromOffset(115, 34), UDim2.fromOffset(121, 358), Color3.fromRGB(34, 44, 62), "Ph:45°", Color3.fromRGB(255, 215, 130), 10)
+local prefBlackoutBtn = makeActionBtn(prefContent, UDim2.fromOffset(116, 34), UDim2.fromOffset(242, 358), Color3.fromRGB(135, 34, 42), "Blackout", Color3.fromRGB(255, 255, 255), 10)
 
 --// PAGE 2: REEL 2 (Full Scrollable Content)
 chaseStatusLabel = Instance.new("TextLabel")
 chaseStatusLabel.Size = UDim2.fromOffset(BODY_W - 6, 36)
 chaseStatusLabel.Position = UDim2.fromOffset(0, 0)
 chaseStatusLabel.BackgroundColor3 = Color3.fromRGB(22, 27, 36)
+chaseStatusLabel.Active = false
+chaseStatusLabel.ZIndex = 3
 chaseStatusLabel.Text = "Chase OFF • Target: 0 device • Dim: -"
 chaseStatusLabel.TextColor3 = Color3.fromRGB(165, 220, 255)
 chaseStatusLabel.Font = Enum.Font.GothamMedium
@@ -1442,46 +1258,16 @@ local statusPad = Instance.new("UIPadding", chaseStatusLabel)
 statusPad.PaddingLeft = UDim.new(0, 8)
 statusPad.PaddingRight = UDim.new(0, 8)
 
-local blackoutBtn = Instance.new("TextButton")
-blackoutBtn.Size = UDim2.fromOffset(116, 28)
-blackoutBtn.Position = UDim2.fromOffset(0, 42)
-blackoutBtn.BackgroundColor3 = Color3.fromRGB(135, 34, 42)
-blackoutBtn.Text = "BLACKOUT (0)"
-blackoutBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-blackoutBtn.Font = Enum.Font.GothamBold
-blackoutBtn.TextSize = 10
-blackoutBtn.BorderSizePixel = 0
-blackoutBtn.Parent = reel2ScrollFrame
-Instance.new("UICorner", blackoutBtn).CornerRadius = UDim.new(0, 6)
-
-local masterFullBtn = Instance.new("TextButton")
-masterFullBtn.Size = UDim2.fromOffset(118, 28)
-masterFullBtn.Position = UDim2.fromOffset(120, 42)
-masterFullBtn.BackgroundColor3 = Color3.fromRGB(38, 92, 168)
-masterFullBtn.Text = "ALL DIM 255"
-masterFullBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-masterFullBtn.Font = Enum.Font.GothamBold
-masterFullBtn.TextSize = 10
-masterFullBtn.BorderSizePixel = 0
-masterFullBtn.Parent = reel2ScrollFrame
-Instance.new("UICorner", masterFullBtn).CornerRadius = UDim.new(0, 6)
-
-local clearAllBtn = Instance.new("TextButton")
-clearAllBtn.Size = UDim2.fromOffset(116, 28)
-clearAllBtn.Position = UDim2.fromOffset(242, 42)
-clearAllBtn.BackgroundColor3 = Color3.fromRGB(76, 28, 36)
-clearAllBtn.Text = "CLEAR PATCH"
-clearAllBtn.TextColor3 = Color3.fromRGB(255, 180, 185)
-clearAllBtn.Font = Enum.Font.GothamBold
-clearAllBtn.TextSize = 10
-clearAllBtn.BorderSizePixel = 0
-clearAllBtn.Parent = reel2ScrollFrame
-Instance.new("UICorner", clearAllBtn).CornerRadius = UDim.new(0, 6)
+local blackoutBtn = makeActionBtn(reel2ScrollFrame, UDim2.fromOffset(116, 28), UDim2.fromOffset(0, 42), Color3.fromRGB(135, 34, 42), "BLACKOUT (0)", Color3.fromRGB(255, 255, 255), 10)
+local masterFullBtn = makeActionBtn(reel2ScrollFrame, UDim2.fromOffset(118, 28), UDim2.fromOffset(120, 42), Color3.fromRGB(38, 92, 168), "ALL DIM 255", Color3.fromRGB(255, 255, 255), 10)
+local clearAllBtn = makeActionBtn(reel2ScrollFrame, UDim2.fromOffset(116, 28), UDim2.fromOffset(242, 42), Color3.fromRGB(76, 28, 36), "CLEAR PATCH", Color3.fromRGB(255, 180, 185), 10)
 
 local patchDetailBox = Instance.new("TextLabel")
 patchDetailBox.Size = UDim2.fromOffset(BODY_W - 6, 248)
 patchDetailBox.Position = UDim2.fromOffset(0, 76)
 patchDetailBox.BackgroundColor3 = Color3.fromRGB(20, 24, 33)
+patchDetailBox.Active = false
+patchDetailBox.ZIndex = 3
 patchDetailBox.Text = "Belum ada fixture di-patch."
 patchDetailBox.TextColor3 = Color3.fromRGB(190, 205, 228)
 patchDetailBox.Font = Enum.Font.Code
@@ -1644,17 +1430,16 @@ local function refreshGridAndLabels()
 		local tag = getShortTag(item.Type)
 		local isSel = state.selectedIndices[idx] == true
 
-		local box = Instance.new("TextButton")
-		box.Name = "Box_" .. tostring(idx)
+		local box = makeActionBtn(
+			gridFrame,
+			UDim2.fromOffset(66, 40),
+			UDim2.fromOffset(0, 0),
+			isSel and Color3.fromRGB(52, 118, 212) or Color3.fromRGB(30, 36, 48),
+			"#" .. tostring(idx) .. " " .. tag .. "\n@" .. tostring(item.Address),
+			Color3.fromRGB(245, 248, 255),
+			10
+		)
 		box.LayoutOrder = idx
-		box.BackgroundColor3 = isSel and Color3.fromRGB(52, 118, 212) or Color3.fromRGB(30, 36, 48)
-		box.Text = "#" .. tostring(idx) .. " " .. tag .. "\n@" .. tostring(item.Address)
-		box.TextColor3 = Color3.fromRGB(245, 248, 255)
-		box.Font = Enum.Font.GothamBold
-		box.TextSize = 10
-		box.BorderSizePixel = 0
-		box.Parent = gridFrame
-		Instance.new("UICorner", box).CornerRadius = UDim.new(0, 5)
 
 		local stroke = Instance.new("UIStroke")
 		stroke.Color = (state.activeBoxIndex == idx) and Color3.fromRGB(140, 225, 255) or Color3.fromRGB(55, 65, 85)
@@ -1762,7 +1547,13 @@ do
 		applyRatioToTargets(state.activeParam, ratio)
 	end
 
-	faderTrack.InputBegan:Connect(function(input)
+	faderHitBtn.MouseButton1Down:Connect(function()
+		sliding = true
+		local mousePos = UserInputService:GetMouseLocation()
+		updateFromX(mousePos.X)
+	end)
+
+	faderHitBtn.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			sliding = true
 			updateFromX(input.Position.X)
