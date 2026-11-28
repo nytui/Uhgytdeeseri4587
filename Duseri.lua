@@ -1,11 +1,12 @@
 --!strict
--- DMX Controller UI (380x400) - Full Scrollable Preferensi & Reel 2 Tabs
+-- DMX Controller UI (380x400) - Full Scrollable Tabs + Chase + Shape Generator
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local parentGui = (gethui and gethui()) or player:WaitForChild("PlayerGui")
@@ -177,6 +178,13 @@ local AVAILABLE_DEVICE_TYPES = {
 }
 
 local CHASE_MODES = { "Chase", "Conv", "Counter" }
+local SHAPE_TYPES = { "Circle", "Figure8", "Wave", "Sweep" }
+local SHAPE_AMPS = {
+	{ label = "Small", ratio = 0.14 },
+	{ label = "Med", ratio = 0.28 },
+	{ label = "Wide", ratio = 0.44 },
+}
+local SHAPE_SPREADS_DEG = { 0, 45, 90 }
 
 local function getShortTag(devType: string): string
 	local s = string.lower(devType)
@@ -261,6 +269,13 @@ local state = {
 	chaseStepDelay = 0.12,
 	chasePeakDimmer = 255,
 	chaseThread = nil :: thread?,
+	-- Shape Generator state (Pan / Tilt)
+	shapeRunning = false,
+	shapeTypeIdx = 1,   -- 1: Circle, 2: Figure8, 3: Wave, 4: Sweep
+	shapeSpeed = 1.25,  -- cycles/rad speed multiplier
+	shapeAmpIdx = 2,    -- 1: Small, 2: Med, 3: Wide
+	shapeSpreadIdx = 2, -- 1: 0°, 2: 45°, 3: 90°
+	shapePhase = 0,
 }
 
 local function ensureUniverse(univ: number)
@@ -507,6 +522,12 @@ local chaseSpeedLabel: TextLabel
 local chasePeakBtn: TextButton
 local chaseStatusLabel: TextLabel
 
+local shapeToggleBtn: TextButton
+local shapeTypeBtn: TextButton
+local shapeSpeedLabel: TextLabel
+local shapeAmpBtn: TextButton
+local shapeSpreadBtn: TextButton
+
 local function bumpChaseSession(): number
 	state.chaseSession += 1
 	return state.chaseSession
@@ -564,7 +585,6 @@ local function getActiveIndicesForStep(n: number, step: number, mode: string): (
 	end
 
 	if mode == "Conv" then
-		-- Arah ke tengah saja (pinggir -> tengah, lalu reset ke pinggir tiap siklus)
 		local pairsCount = math.ceil(n / 2)
 		local p = ((step - 1) % pairsCount) + 1
 		local leftIdx = p
@@ -576,7 +596,6 @@ local function getActiveIndicesForStep(n: number, step: number, mode: string): (
 		end
 		return activeSet, "#" .. tostring(leftIdx) .. "&" .. tostring(rightIdx) .. "->Mid"
 	elseif mode == "Counter" then
-		-- Bolak-balik (pinggir -> tengah -> balik ke pinggir)
 		local pairsCount = math.ceil(n / 2)
 		if pairsCount == 1 then
 			activeSet[1] = true
@@ -594,7 +613,6 @@ local function getActiveIndicesForStep(n: number, step: number, mode: string): (
 		end
 		return activeSet, "#" .. tostring(leftIdx) .. "&" .. tostring(rightIdx)
 	else
-		-- Chase 1 -> N
 		local idx = ((step - 1) % n) + 1
 		activeSet[idx] = true
 		return activeSet, "#" .. tostring(idx)
@@ -665,6 +683,106 @@ local function startDimmerChase()
 		end
 	end)
 end
+
+--// Shape Generator Math & Loop (Pan & Tilt)
+local function evaluateShapeOffsets(shapeName: string, theta: number, ampRatio: number): (number, number)
+	local panDelta = 0
+	local tiltDelta = 0
+
+	if shapeName == "Circle" then
+		panDelta = math.cos(theta) * ampRatio
+		tiltDelta = math.sin(theta) * (ampRatio * 0.75)
+	elseif shapeName == "Figure8" then
+		panDelta = math.sin(theta) * ampRatio
+		tiltDelta = math.sin(theta * 2) * (ampRatio * 0.65)
+	elseif shapeName == "Wave" then
+		panDelta = math.sin(theta) * ampRatio
+		tiltDelta = math.cos(theta * 0.5) * (ampRatio * 0.25)
+	else -- "Sweep"
+		panDelta = math.sin(theta) * ampRatio
+		tiltDelta = 0
+	end
+
+	return panDelta, tiltDelta
+end
+
+local function write16BitParam(univ: number, item: PatchedItem, coarseKey: string, fineKey: string, ratio: number)
+	local clamped = math.clamp(ratio, 0, 1)
+	local scaled = clamped * MAX_VALUE
+	local coarseVal = math.clamp(math.floor(scaled), MIN_VALUE, MAX_VALUE)
+	local fineVal = math.clamp(math.floor((scaled - coarseVal) * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
+
+	local coarseOff = item.Profile[coarseKey]
+	if type(coarseOff) == "number" then
+		sendChannelValue(univ, item.Address + coarseOff, coarseVal, false)
+	end
+
+	local fineOff = item.Profile[fineKey]
+	if type(fineOff) == "number" then
+		sendChannelValue(univ, item.Address + fineOff, fineVal, false)
+	end
+end
+
+local function stepShapeFrame(dt: number)
+	if not state.shapeRunning then
+		return
+	end
+
+	state.shapePhase += dt * state.shapeSpeed * math.pi * 2
+	if state.shapePhase > math.pi * 1000 then
+		state.shapePhase %= (math.pi * 2)
+	end
+
+	local shapeName = SHAPE_TYPES[state.shapeTypeIdx] or "Circle"
+	local ampCfg = SHAPE_AMPS[state.shapeAmpIdx] or SHAPE_AMPS[2]
+	local spreadDeg = SHAPE_SPREADS_DEG[state.shapeSpreadIdx] or 0
+	local spreadRad = math.rad(spreadDeg)
+
+	local basePan = state.paramRatios.Pan or 0.5
+	local baseTilt = state.paramRatios.Tilt or (43 / 255)
+	local univ = state.universe
+	local targets = getTargetFixtures()
+
+	for i, item in ipairs(targets) do
+		local hasPan = type(item.Profile.Pan) == "number"
+		local hasTilt = type(item.Profile.Tilt) == "number"
+		if hasPan or hasTilt then
+			local theta = state.shapePhase + ((i - 1) * spreadRad)
+			local dPan, dTilt = evaluateShapeOffsets(shapeName, theta, ampCfg.ratio)
+			if hasPan then
+				write16BitParam(univ, item, "Pan", "PanFine", basePan + dPan)
+			end
+			if hasTilt then
+				write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt + dTilt)
+			end
+		end
+	end
+end
+
+local function refreshShapeUI()
+	local shapeName = SHAPE_TYPES[state.shapeTypeIdx] or "Circle"
+	local ampCfg = SHAPE_AMPS[state.shapeAmpIdx] or SHAPE_AMPS[2]
+	local spreadDeg = SHAPE_SPREADS_DEG[state.shapeSpreadIdx] or 0
+
+	if shapeToggleBtn then
+		shapeToggleBtn.Text = state.shapeRunning and "STOP" or "SHAPE"
+		shapeToggleBtn.BackgroundColor3 = state.shapeRunning and Color3.fromRGB(185, 55, 50) or Color3.fromRGB(52, 84, 148)
+	end
+	if shapeTypeBtn then
+		shapeTypeBtn.Text = shapeName
+	end
+	if shapeSpeedLabel then
+		shapeSpeedLabel.Text = string.format("%.2fx", state.shapeSpeed)
+	end
+	if shapeAmpBtn then
+		shapeAmpBtn.Text = "Amp:" .. ampCfg.label
+	end
+	if shapeSpreadBtn then
+		shapeSpreadBtn.Text = "Ph:" .. tostring(spreadDeg) .. "°"
+	end
+end
+
+RunService.Heartbeat:Connect(stepShapeFrame)
 
 --// UI Construction (380x400)
 local WIN_W = 380
@@ -818,12 +936,12 @@ prefScrollFrame.Position = UDim2.fromOffset(0, 0)
 prefScrollFrame.BackgroundTransparency = 1
 prefScrollFrame.BorderSizePixel = 0
 prefScrollFrame.ScrollBarThickness = 4
-prefScrollFrame.CanvasSize = UDim2.fromOffset(0, 386)
+prefScrollFrame.CanvasSize = UDim2.fromOffset(0, 434)
 prefScrollFrame.Parent = pagePref
 
 local prefContent = Instance.new("Frame")
 prefContent.Name = "PrefContent"
-prefContent.Size = UDim2.fromOffset(BODY_W - 6, 382)
+prefContent.Size = UDim2.fromOffset(BODY_W - 6, 430)
 prefContent.Position = UDim2.fromOffset(0, 0)
 prefContent.BackgroundTransparency = 1
 prefContent.Parent = prefScrollFrame
@@ -870,6 +988,7 @@ minBtn.MouseButton1Click:Connect(function()
 end)
 
 closeBtn.MouseButton1Click:Connect(function()
+	state.shapeRunning = false
 	stopDimmerChase(false)
 	screenGui:Destroy()
 end)
@@ -1206,22 +1325,95 @@ chaseFastBtn.BorderSizePixel = 0
 chaseFastBtn.Parent = prefContent
 Instance.new("UICorner", chaseFastBtn).CornerRadius = UDim.new(0, 5)
 
--- Kontrol Lainnya (y = 317): Peak Dim | Blackout | All Dim 255
-chasePeakBtn = Instance.new("TextButton")
-chasePeakBtn.Size = UDim2.fromOffset(115, 34)
-chasePeakBtn.Position = UDim2.fromOffset(0, 317)
-chasePeakBtn.BackgroundColor3 = Color3.fromRGB(34, 44, 62)
-chasePeakBtn.Text = "Peak: 255"
-chasePeakBtn.TextColor3 = Color3.fromRGB(150, 255, 195)
-chasePeakBtn.Font = Enum.Font.GothamBold
-chasePeakBtn.TextSize = 10
-chasePeakBtn.BorderSizePixel = 0
-chasePeakBtn.Parent = prefContent
-Instance.new("UICorner", chasePeakBtn).CornerRadius = UDim.new(0, 5)
+-- Menu Shape (y = 317): SHAPE | Tipe | - | Speed | +
+shapeToggleBtn = Instance.new("TextButton")
+shapeToggleBtn.Size = UDim2.fromOffset(66, 34)
+shapeToggleBtn.Position = UDim2.fromOffset(0, 317)
+shapeToggleBtn.BackgroundColor3 = Color3.fromRGB(52, 84, 148)
+shapeToggleBtn.Text = "SHAPE"
+shapeToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+shapeToggleBtn.Font = Enum.Font.GothamBold
+shapeToggleBtn.TextSize = 10
+shapeToggleBtn.BorderSizePixel = 0
+shapeToggleBtn.Parent = prefContent
+Instance.new("UICorner", shapeToggleBtn).CornerRadius = UDim.new(0, 5)
+
+shapeTypeBtn = Instance.new("TextButton")
+shapeTypeBtn.Size = UDim2.fromOffset(82, 34)
+shapeTypeBtn.Position = UDim2.fromOffset(72, 317)
+shapeTypeBtn.BackgroundColor3 = Color3.fromRGB(34, 44, 62)
+shapeTypeBtn.Text = "Circle"
+shapeTypeBtn.TextColor3 = Color3.fromRGB(165, 225, 255)
+shapeTypeBtn.Font = Enum.Font.GothamBold
+shapeTypeBtn.TextSize = 10
+shapeTypeBtn.BorderSizePixel = 0
+shapeTypeBtn.Parent = prefContent
+Instance.new("UICorner", shapeTypeBtn).CornerRadius = UDim.new(0, 5)
+
+local shapeSlowBtn = Instance.new("TextButton")
+shapeSlowBtn.Size = UDim2.fromOffset(30, 34)
+shapeSlowBtn.Position = UDim2.fromOffset(160, 317)
+shapeSlowBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
+shapeSlowBtn.Text = "-"
+shapeSlowBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
+shapeSlowBtn.Font = Enum.Font.GothamBold
+shapeSlowBtn.TextSize = 14
+shapeSlowBtn.BorderSizePixel = 0
+shapeSlowBtn.Parent = prefContent
+Instance.new("UICorner", shapeSlowBtn).CornerRadius = UDim.new(0, 5)
+
+shapeSpeedLabel = Instance.new("TextLabel")
+shapeSpeedLabel.Size = UDim2.fromOffset(126, 34)
+shapeSpeedLabel.Position = UDim2.fromOffset(196, 317)
+shapeSpeedLabel.BackgroundColor3 = Color3.fromRGB(24, 29, 39)
+shapeSpeedLabel.Text = "1.25x"
+shapeSpeedLabel.TextColor3 = Color3.fromRGB(150, 225, 255)
+shapeSpeedLabel.Font = Enum.Font.GothamBold
+shapeSpeedLabel.TextSize = 10
+shapeSpeedLabel.BorderSizePixel = 0
+shapeSpeedLabel.Parent = prefContent
+Instance.new("UICorner", shapeSpeedLabel).CornerRadius = UDim.new(0, 5)
+
+local shapeFastBtn = Instance.new("TextButton")
+shapeFastBtn.Size = UDim2.fromOffset(30, 34)
+shapeFastBtn.Position = UDim2.fromOffset(328, 317)
+shapeFastBtn.BackgroundColor3 = Color3.fromOffset(36, 42, 56)
+shapeFastBtn.Text = "+"
+shapeFastBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
+shapeFastBtn.Font = Enum.Font.GothamBold
+shapeFastBtn.TextSize = 14
+shapeFastBtn.BorderSizePixel = 0
+shapeFastBtn.Parent = prefContent
+Instance.new("UICorner", shapeFastBtn).CornerRadius = UDim.new(0, 5)
+
+-- Kontrol Shape Tambahan + Master (y = 358): Amp | Spread | Blackout
+shapeAmpBtn = Instance.new("TextButton")
+shapeAmpBtn.Size = UDim2.fromOffset(115, 34)
+shapeAmpBtn.Position = UDim2.fromOffset(0, 358)
+shapeAmpBtn.BackgroundColor3 = Color3.fromRGB(34, 44, 62)
+shapeAmpBtn.Text = "Amp:Med"
+shapeAmpBtn.TextColor3 = Color3.fromRGB(150, 255, 195)
+shapeAmpBtn.Font = Enum.Font.GothamBold
+shapeAmpBtn.TextSize = 10
+shapeAmpBtn.BorderSizePixel = 0
+shapeAmpBtn.Parent = prefContent
+Instance.new("UICorner", shapeAmpBtn).CornerRadius = UDim.new(0, 5)
+
+shapeSpreadBtn = Instance.new("TextButton")
+shapeSpreadBtn.Size = UDim2.fromOffset(115, 34)
+shapeSpreadBtn.Position = UDim2.fromOffset(121, 358)
+shapeSpreadBtn.BackgroundColor3 = Color3.fromRGB(34, 44, 62)
+shapeSpreadBtn.Text = "Ph:45°"
+shapeSpreadBtn.TextColor3 = Color3.fromRGB(255, 215, 130)
+shapeSpreadBtn.Font = Enum.Font.GothamBold
+shapeSpreadBtn.TextSize = 10
+shapeSpreadBtn.BorderSizePixel = 0
+shapeSpreadBtn.Parent = prefContent
+Instance.new("UICorner", shapeSpreadBtn).CornerRadius = UDim.new(0, 5)
 
 local prefBlackoutBtn = Instance.new("TextButton")
-prefBlackoutBtn.Size = UDim2.fromOffset(115, 34)
-prefBlackoutBtn.Position = UDim2.fromOffset(121, 317)
+prefBlackoutBtn.Size = UDim2.fromOffset(116, 34)
+prefBlackoutBtn.Position = UDim2.fromOffset(242, 358)
 prefBlackoutBtn.BackgroundColor3 = Color3.fromRGB(135, 34, 42)
 prefBlackoutBtn.Text = "Blackout"
 prefBlackoutBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -1230,18 +1422,6 @@ prefBlackoutBtn.TextSize = 10
 prefBlackoutBtn.BorderSizePixel = 0
 prefBlackoutBtn.Parent = prefContent
 Instance.new("UICorner", prefBlackoutBtn).CornerRadius = UDim.new(0, 5)
-
-local prefAllFullBtn = Instance.new("TextButton")
-prefAllFullBtn.Size = UDim2.fromOffset(116, 34)
-prefAllFullBtn.Position = UDim2.fromOffset(242, 317)
-prefAllFullBtn.BackgroundColor3 = Color3.fromRGB(38, 92, 168)
-prefAllFullBtn.Text = "All Dim 255"
-prefAllFullBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-prefAllFullBtn.Font = Enum.Font.GothamBold
-prefAllFullBtn.TextSize = 10
-prefAllFullBtn.BorderSizePixel = 0
-prefAllFullBtn.Parent = prefContent
-Instance.new("UICorner", prefAllFullBtn).CornerRadius = UDim.new(0, 5)
 
 --// PAGE 2: REEL 2 (Full Scrollable Content)
 chaseStatusLabel = Instance.new("TextLabel")
@@ -1436,7 +1616,6 @@ local function refreshChaseUI()
 	local hz = 1 / math.max(0.02, state.chaseStepDelay)
 	chaseModeBtn.Text = mode
 	chaseSpeedLabel.Text = string.format("%.2fs (%.1fHz)", state.chaseStepDelay, hz)
-	chasePeakBtn.Text = "Peak: " .. tostring(state.chasePeakDimmer)
 	if not state.chaseRunning then
 		local targets, explicitSel = getTargetFixtures()
 		chaseStatusLabel.Text = mode .. " OFF • " .. summarizeTargetsAndDimmers(targets, explicitSel)
@@ -1519,10 +1698,12 @@ local function refreshGridAndLabels()
 	end
 
 	refreshChaseUI()
+	refreshShapeUI()
 	syncParamAndFader()
 end
 
 local function clearCurrentUniverseFixtures()
+	state.shapeRunning = false
 	stopDimmerChase(false)
 	local univ = state.universe
 	ensureUniverse(univ)
@@ -1627,6 +1808,7 @@ addFixtureBtn.MouseButton1Click:Connect(function()
 end)
 
 univBtn.MouseButton1Click:Connect(function()
+	state.shapeRunning = false
 	stopDimmerChase(true)
 	state.universe = (state.universe == 1) and 2 or 1
 	ensureUniverse(state.universe)
@@ -1676,7 +1858,7 @@ selectAllBtn.MouseButton1Click:Connect(function()
 	refreshGridAndLabels()
 end)
 
--- Chase & Extra Controls in Preferensi
+-- Chase Controls in Preferensi
 chaseToggleBtn.MouseButton1Click:Connect(function()
 	if state.chaseRunning then
 		stopDimmerChase(true)
@@ -1700,20 +1882,38 @@ chaseFastBtn.MouseButton1Click:Connect(function()
 	refreshChaseUI()
 end)
 
-chasePeakBtn.MouseButton1Click:Connect(function()
-	if state.chasePeakDimmer == 255 then
-		state.chasePeakDimmer = 190
-	elseif state.chasePeakDimmer == 190 then
-		state.chasePeakDimmer = 128
-	else
-		state.chasePeakDimmer = 255
-	end
-	refreshChaseUI()
+-- Shape Controls in Preferensi
+shapeToggleBtn.MouseButton1Click:Connect(function()
+	state.shapeRunning = not state.shapeRunning
+	refreshShapeUI()
+end)
+
+shapeTypeBtn.MouseButton1Click:Connect(function()
+	state.shapeTypeIdx = (state.shapeTypeIdx % #SHAPE_TYPES) + 1
+	refreshShapeUI()
+end)
+
+shapeSlowBtn.MouseButton1Click:Connect(function()
+	state.shapeSpeed = math.clamp(state.shapeSpeed - 0.25, 0.25, 4.0)
+	refreshShapeUI()
+end)
+
+shapeFastBtn.MouseButton1Click:Connect(function()
+	state.shapeSpeed = math.clamp(state.shapeSpeed + 0.25, 0.25, 4.0)
+	refreshShapeUI()
+end)
+
+shapeAmpBtn.MouseButton1Click:Connect(function()
+	state.shapeAmpIdx = (state.shapeAmpIdx % #SHAPE_AMPS) + 1
+	refreshShapeUI()
+end)
+
+shapeSpreadBtn.MouseButton1Click:Connect(function()
+	state.shapeSpreadIdx = (state.shapeSpreadIdx % #SHAPE_SPREADS_DEG) + 1
+	refreshShapeUI()
 end)
 
 prefBlackoutBtn.MouseButton1Click:Connect(triggerBlackout)
-prefAllFullBtn.MouseButton1Click:Connect(triggerAllDim255)
-
 blackoutBtn.MouseButton1Click:Connect(triggerBlackout)
 masterFullBtn.MouseButton1Click:Connect(triggerAllDim255)
 
