@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (350x340) - Full Build (Exact Fixture Maps + Car UDP_DMXDATA 3-Byte Buffer)
+-- DMX Controller UI (350x340) - Full Build (STROBE_1000W Ch7=Speed, Ch8=Color + Exact Maps)
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -110,10 +110,10 @@ local DEVICE_PROFILES: { [string]: { [string]: any } } = {
 	["STROBE_1000W"] = {
 		Group = "Strobe1000W",
 		Span = 8,
-		Dimmer = 0,  -- Ch.1
-		Effect = 5,  -- Ch.6
-		Effect2 = 6, -- Ch.7
-		Speed = 7,   -- Ch.8
+		Dimmer = 0, -- Ch.1
+		Effect = 5, -- Ch.6
+		Speed = 6,  -- Ch.7
+		Color = 7,  -- Ch.8
 	},
 	["Parled"] = {
 		Group = "Parled",
@@ -141,7 +141,7 @@ local DEVICE_PARAM_ORDER: { [string]: { string } } = {
 	["ClaraS14"] = { "Dimmer", "Shutter", "Pan", "PanFine", "Tilt", "TiltFine", "Color", "Gobo", "Prism", "PrismRot", "Focus" },
 	["Wallwasher_24X3W"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "Effect", "Effect2", "Speed" },
 	["StrobeBar_192_Segment"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "Effect", "Effect2", "Speed" },
-	["STROBE_1000W"] = { "Dimmer", "Effect", "Effect2", "Speed" },
+	["STROBE_1000W"] = { "Dimmer", "Effect", "Speed", "Color" },
 	["Parled"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "White" },
 	["Blinder"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "White" },
 }
