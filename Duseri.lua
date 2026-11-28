@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (350x340) - Full Build (ClaraS14 PanFine=Ch4, TiltFine=Ch5 + Count Stepper + Auto Addr)
+-- DMX Controller UI (350x340) - Full Build (Exact Fixture Maps + Car UDP_DMXDATA 3-Byte Buffer)
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -75,28 +75,28 @@ task.spawn(function()
 	end
 end)
 
---// Fixture Profiles (Offsets relative to Address: Address=1 -> Ch = 1 + offset)
-local BarWashProfile = {
+--// Exact Fixture Profiles (Offsets relative to Address: Address=1 -> Ch = 1 + offset)
+local WallwasherProfile = {
 	Group = "BarWash",
 	Span = 8,
-	Dimmer = 7,
-	Shutter = 6,
-	Red = 2,
-	Green = 3,
-	Blue = 4,
-	Effect = 5,
-	Effect2 = 6,
-	Speed = 7,
+	Dimmer = 0,  -- Ch.1
+	Shutter = 1, -- Ch.2
+	Red = 2,     -- Ch.3
+	Green = 3,   -- Ch.4
+	Blue = 4,    -- Ch.5
+	Effect = 5,  -- Ch.6
+	Effect2 = 6, -- Ch.7
+	Speed = 7,   -- Ch.8
 }
 
 local DEVICE_PROFILES: { [string]: { [string]: any } } = {
 	["ClaraS14"] = {
 		Group = "MovingHead",
 		Span = 16,
-		Pan = 0,       -- Ch.1
-		Tilt = 1,      -- Ch.2
-		PanFine = 3,   -- Ch.4
-		TiltFine = 4,  -- Ch.5
+		Pan = 0,       -- Ch.1 (X)
+		Tilt = 1,      -- Ch.2 (Y)
+		PanFine = 2,   -- Ch.3
+		TiltFine = 3,  -- Ch.4
 		Shutter = 6,   -- Ch.7
 		Dimmer = 7,    -- Ch.8
 		Color = 8,     -- Ch.9
@@ -105,37 +105,35 @@ local DEVICE_PROFILES: { [string]: { [string]: any } } = {
 		Focus = 12,    -- Ch.13
 		PrismRot = 14, -- Ch.15
 	},
-	["Wallwasher_24X3W"] = BarWashProfile,
-	["StrobeBar_192_Segment"] = BarWashProfile,
+	["Wallwasher_24X3W"] = WallwasherProfile,
+	["StrobeBar_192_Segment"] = WallwasherProfile,
 	["STROBE_1000W"] = {
 		Group = "Strobe1000W",
 		Span = 8,
-		Shutter = 6,
-		Dimmer = 7,
-		Effect = 4,
-		Effect2 = 5,
-		Speed = 8,
+		Dimmer = 0,  -- Ch.1
+		Effect = 5,  -- Ch.6
+		Effect2 = 6, -- Ch.7
+		Speed = 7,   -- Ch.8
 	},
 	["Parled"] = {
 		Group = "Parled",
-		Span = 8,
-		Red = 1,
-		Green = 2,
-		Blue = 3,
-		White = 4,
-		Shutter = 6,
-		Dimmer = 7,
+		Span = 6,
+		Dimmer = 0,  -- Ch.1
+		Red = 1,     -- Ch.2
+		Green = 2,   -- Ch.3
+		Blue = 3,    -- Ch.4
+		White = 4,   -- Ch.5
+		Shutter = 5, -- Ch.6
 	},
 	["Blinder"] = {
 		Group = "Blinder",
-		Span = 8,
-		Red = 1,
-		Green = 2,
-		Blue = 3,
-		Shutter = 6,
-		Dimmer = 7,
-		Effect = 4,
-		Speed = 5,
+		Span = 6,
+		Dimmer = 0,  -- Ch.1
+		Red = 1,     -- Ch.2
+		Green = 2,   -- Ch.3
+		Blue = 3,    -- Ch.4
+		White = 4,   -- Ch.5
+		Shutter = 5, -- Ch.6
 	},
 }
 
@@ -143,9 +141,9 @@ local DEVICE_PARAM_ORDER: { [string]: { string } } = {
 	["ClaraS14"] = { "Dimmer", "Shutter", "Pan", "PanFine", "Tilt", "TiltFine", "Color", "Gobo", "Prism", "PrismRot", "Focus" },
 	["Wallwasher_24X3W"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "Effect", "Effect2", "Speed" },
 	["StrobeBar_192_Segment"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "Effect", "Effect2", "Speed" },
-	["STROBE_1000W"] = { "Dimmer", "Shutter", "Effect", "Effect2", "Speed" },
+	["STROBE_1000W"] = { "Dimmer", "Effect", "Effect2", "Speed" },
 	["Parled"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "White" },
-	["Blinder"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "Effect", "Speed" },
+	["Blinder"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "White" },
 }
 
 local PARAM_META: { [string]: { label: string, kind: string } } = {
@@ -193,8 +191,7 @@ local function getProfile(devType: string): { [string]: any }
 	return DEVICE_PROFILES[devType] or {
 		Group = "Generic",
 		Span = 8,
-		Dimmer = 7,
-		Shutter = 6,
+		Dimmer = 0,
 	}
 end
 
@@ -1044,7 +1041,6 @@ local function applyRatioToTargets(paramName: string, ratio: number)
 			sendChannelValue(state.universe, item.Address + offset, coarseVal, false)
 		end
 
-		-- Auto-sync fine channel when adjusting coarse Pan or Tilt
 		if paramName == "Pan" and type(item.Profile.PanFine) == "number" then
 			state.paramRatios.PanFine = fineVal / MAX_VALUE
 			sendChannelValue(state.universe, item.Address + item.Profile.PanFine, fineVal, false)
