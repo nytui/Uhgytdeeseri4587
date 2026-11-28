@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (350x340) - Full Build (STROBE_1000W Ch7=Speed, Ch8=Color + Exact Maps)
+-- DMX Controller UI (350x340) - Target Detection + Dimmer Map + Bottom Swap Chase in Preferensi
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -13,7 +13,7 @@ local parentGui = (gethui and gethui()) or player:WaitForChild("PlayerGui")
 local MAX_CHANNELS = 512
 local MIN_VALUE = 0
 local MAX_VALUE = 255
-local SEND_THROTTLE = 0.03
+local SEND_THROTTLE = 0.02
 local MAX_PATCH_COUNT = 32
 
 --// Remote Resolver (Car UDP_DMXDATA -> ReplicatedStorage -> Workspace)
@@ -176,6 +176,8 @@ local AVAILABLE_DEVICE_TYPES = {
 	"Blinder",
 }
 
+local CHASE_MODES = { "Chase", "Conv", "Counter" }
+
 local function getShortTag(devType: string): string
 	local s = string.lower(devType)
 	if string.find(s, "clara", 1, true) then return "CL" end
@@ -252,6 +254,15 @@ local state = {
 	univBuffers = {} :: { [number]: buffer },
 	lastSendTime = {} :: { [string]: number },
 	lastSentVal = {} :: { [string]: number },
+	-- Bottom bar swap state in Preferensi (false = Action Bar, true = Chase Bar)
+	bottomChaseMode = false,
+	-- Universal Dimmer Chase state
+	chaseRunning = false,
+	chaseSession = 0,
+	chaseModeIdx = 1, -- 1: Chase, 2: Conv, 3: Counter
+	chaseStepDelay = 0.12,
+	chasePeakDimmer = 255,
+	chaseThread = nil :: thread?,
 }
 
 local function ensureUniverse(univ: number)
@@ -418,6 +429,242 @@ local function sendChannelValue(univ: number, channel: number, rawVal: number, b
 			udpRemote:FireServer(buf)
 		end)
 	end
+end
+
+local function getTargetFixtures(): ({ PatchedItem }, boolean)
+	local list = state.patchedByUniv[state.universe] or {}
+	local targets: { PatchedItem } = {}
+	local explicitSelected = false
+
+	for idx, isSel in pairs(state.selectedIndices) do
+		if isSel and list[idx] then
+			explicitSelected = true
+			table.insert(targets, list[idx])
+		end
+	end
+
+	if not explicitSelected then
+		for _, item in ipairs(list) do
+			table.insert(targets, item)
+		end
+	end
+
+	return targets, explicitSelected
+end
+
+local function getDimmerChannel(item: PatchedItem): number?
+	local off = item.Profile.Dimmer
+	if type(off) == "number" then
+		local ch = item.Address + off
+		if ch >= 1 and ch <= MAX_CHANNELS then
+			return ch
+		end
+	end
+	return nil
+end
+
+local function summarizeTargetsAndDimmers(targets: { PatchedItem }, explicitSelected: boolean): string
+	local total = #targets
+	if total == 0 then
+		return "Target: 0 device • Dim: -"
+	end
+
+	local scopeLabel = explicitSelected and "Sel" or "All"
+	local typeOrder: { string } = {}
+	local typeCounts: { [string]: number } = {}
+	local dimChList: { string } = {}
+
+	for _, item in ipairs(targets) do
+		if not typeCounts[item.Type] then
+			typeCounts[item.Type] = 0
+			table.insert(typeOrder, item.Type)
+		end
+		typeCounts[item.Type] += 1
+
+		local dimCh = getDimmerChannel(item)
+		if dimCh then
+			table.insert(dimChList, "#" .. tostring(item.Index) .. ":Ch" .. tostring(dimCh))
+		else
+			table.insert(dimChList, "#" .. tostring(item.Index) .. ":NoDim")
+		end
+	end
+
+	local devSummaryParts: { string } = {}
+	for _, devName in ipairs(typeOrder) do
+		table.insert(devSummaryParts, tostring(typeCounts[devName]) .. "x " .. getShortTag(devName))
+	end
+
+	return string.format(
+		"%s(%d): %s | Dim [%s]",
+		scopeLabel,
+		total,
+		table.concat(devSummaryParts, "+"),
+		table.concat(dimChList, ",")
+	)
+end
+
+local chaseToggleBtn: TextButton
+local chaseModeBtn: TextButton
+local chaseSpeedLabel: TextLabel
+local chaseStatusLabel: TextLabel
+
+local function bumpChaseSession(): number
+	state.chaseSession += 1
+	return state.chaseSession
+end
+
+local function zeroChaseDimmers(univ: number, targets: { PatchedItem }, mySession: number)
+	for pass = 1, 2 do
+		if state.chaseSession ~= mySession then
+			return
+		end
+		for _, item in ipairs(targets) do
+			if state.chaseSession ~= mySession then
+				return
+			end
+			local dimCh = getDimmerChannel(item)
+			if dimCh then
+				sendChannelValue(univ, dimCh, 0, true)
+			end
+		end
+		if pass == 1 then
+			task.wait(0.02)
+		end
+	end
+end
+
+local function stopDimmerChase(zeroTargets: boolean?)
+	local mySession = bumpChaseSession()
+	state.chaseRunning = false
+	if state.chaseThread then
+		pcall(task.cancel, state.chaseThread)
+		state.chaseThread = nil
+	end
+	if chaseToggleBtn then
+		chaseToggleBtn.Text = "CHASE"
+		chaseToggleBtn.BackgroundColor3 = Color3.fromRGB(42, 95, 65)
+	end
+	if zeroTargets then
+		local univ = state.universe
+		local targets = getTargetFixtures()
+		state.chaseThread = task.spawn(function()
+			zeroChaseDimmers(univ, targets, mySession)
+		end)
+	end
+	if chaseStatusLabel then
+		local targets, explicitSel = getTargetFixtures()
+		local mode = CHASE_MODES[state.chaseModeIdx] or "Chase"
+		chaseStatusLabel.Text = mode .. " OFF • " .. summarizeTargetsAndDimmers(targets, explicitSel)
+	end
+end
+
+local function getActiveIndicesForStep(n: number, step: number, mode: string): ({ [number]: boolean }, string)
+	local activeSet: { [number]: boolean } = {}
+	if n <= 0 then
+		return activeSet, "Kosong"
+	end
+
+	if mode == "Conv" then
+		-- Arah ke tengah saja (pinggir -> tengah, lalu reset ke pinggir tiap siklus)
+		local pairsCount = math.ceil(n / 2)
+		local p = ((step - 1) % pairsCount) + 1
+		local leftIdx = p
+		local rightIdx = n - p + 1
+		activeSet[leftIdx] = true
+		activeSet[rightIdx] = true
+		if leftIdx == rightIdx then
+			return activeSet, "Mid#" .. tostring(leftIdx)
+		end
+		return activeSet, "#" .. tostring(leftIdx) .. "&" .. tostring(rightIdx) .. "->Mid"
+	elseif mode == "Counter" then
+		-- Bolak-balik (pinggir -> tengah -> balik ke pinggir)
+		local pairsCount = math.ceil(n / 2)
+		if pairsCount == 1 then
+			activeSet[1] = true
+			return activeSet, "#1"
+		end
+		local period = (pairsCount * 2) - 2
+		local pos = (step - 1) % period
+		local p = (pos < pairsCount) and (pos + 1) or ((period - pos) + 1)
+		local leftIdx = p
+		local rightIdx = n - p + 1
+		activeSet[leftIdx] = true
+		activeSet[rightIdx] = true
+		if leftIdx == rightIdx then
+			return activeSet, "Mid#" .. tostring(leftIdx)
+		end
+		return activeSet, "#" .. tostring(leftIdx) .. "&" .. tostring(rightIdx)
+	else
+		-- Chase 1 -> N
+		local idx = ((step - 1) % n) + 1
+		activeSet[idx] = true
+		return activeSet, "#" .. tostring(idx)
+	end
+end
+
+local function startDimmerChase()
+	local mySession = bumpChaseSession()
+	if state.chaseThread then
+		pcall(task.cancel, state.chaseThread)
+		state.chaseThread = nil
+	end
+	state.chaseRunning = true
+	if chaseToggleBtn then
+		chaseToggleBtn.Text = "STOP"
+		chaseToggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 50)
+	end
+
+	state.chaseThread = task.spawn(function()
+		local step = 1
+		while state.chaseRunning and (state.chaseSession == mySession) do
+			local univ = state.universe
+			local targets, explicitSel = getTargetFixtures()
+			local dimmerTargets: { { item: PatchedItem, ch: number } } = {}
+
+			for _, item in ipairs(targets) do
+				local dimCh = getDimmerChannel(item)
+				if dimCh then
+					table.insert(dimmerTargets, { item = item, ch = dimCh })
+				end
+			end
+
+			local n = #dimmerTargets
+			local mode = CHASE_MODES[state.chaseModeIdx] or "Chase"
+			if n > 0 then
+				local activeSet, labelHit = getActiveIndicesForStep(n, step, mode)
+				for i, entry in ipairs(dimmerTargets) do
+					if not state.chaseRunning or (state.chaseSession ~= mySession) then
+						return
+					end
+					sendChannelValue(univ, entry.ch, activeSet[i] and state.chasePeakDimmer or 0, true)
+				end
+				step += 1
+				if chaseStatusLabel then
+					chaseStatusLabel.Text = string.format(
+						"%s %s (%s/%d) • %.2fs",
+						mode,
+						labelHit,
+						explicitSel and "Sel" or "All",
+						n,
+						state.chaseStepDelay
+					)
+				end
+			elseif chaseStatusLabel then
+				chaseStatusLabel.Text = "Chase: Tidak ada Dimmer di target"
+			end
+
+			local elapsed = 0
+			local targetDelay = math.max(0.02, state.chaseStepDelay)
+			while elapsed < targetDelay do
+				if not state.chaseRunning or (state.chaseSession ~= mySession) then
+					return
+				end
+				local dt = math.min(0.02, targetDelay - elapsed)
+				task.wait(dt)
+				elapsed += dt
+			end
+		end
+	end)
 end
 
 --// UI Construction (350x340)
@@ -590,6 +837,7 @@ minBtn.MouseButton1Click:Connect(function()
 end)
 
 closeBtn.MouseButton1Click:Connect(function()
+	stopDimmerChase(false)
 	screenGui:Destroy()
 end)
 
@@ -825,93 +1073,189 @@ faderValueLabel.TextSize = 12
 faderValueLabel.TextXAlignment = Enum.TextXAlignment.Right
 faderValueLabel.Parent = faderTrack
 
+--// Bagian Bawah Preferensi: Slot Swap (Action Bar <-> Chase Bar)
+local SWAP_BTN_W = 44
+local ROW_W = 334 - SWAP_BTN_W - 4 -- 286px
+
+local actionBarRow = Instance.new("Frame")
+actionBarRow.Size = UDim2.fromOffset(ROW_W, 34)
+actionBarRow.Position = UDim2.fromOffset(0, 224)
+actionBarRow.BackgroundTransparency = 1
+actionBarRow.Parent = pagePref
+
 local zeroBtn = Instance.new("TextButton")
-zeroBtn.Size = UDim2.fromOffset(108, 30)
-zeroBtn.Position = UDim2.fromOffset(0, 226)
+zeroBtn.Size = UDim2.fromOffset(92, 34)
+zeroBtn.Position = UDim2.fromOffset(0, 0)
 zeroBtn.BackgroundColor3 = Color3.fromRGB(48, 34, 38)
 zeroBtn.Text = "Zero Param"
 zeroBtn.TextColor3 = Color3.fromRGB(255, 165, 175)
 zeroBtn.Font = Enum.Font.GothamBold
-zeroBtn.TextSize = 11
+zeroBtn.TextSize = 10
 zeroBtn.BorderSizePixel = 0
-zeroBtn.Parent = pagePref
+zeroBtn.Parent = actionBarRow
 Instance.new("UICorner", zeroBtn).CornerRadius = UDim.new(0, 6)
 
 local fullBtn = Instance.new("TextButton")
-fullBtn.Size = UDim2.fromOffset(108, 30)
-fullBtn.Position = UDim2.fromOffset(115, 226)
+fullBtn.Size = UDim2.fromOffset(92, 34)
+fullBtn.Position = UDim2.fromOffset(97, 0)
 fullBtn.BackgroundColor3 = Color3.fromRGB(32, 54, 46)
 fullBtn.Text = "Full (255)"
 fullBtn.TextColor3 = Color3.fromRGB(150, 255, 195)
 fullBtn.Font = Enum.Font.GothamBold
-fullBtn.TextSize = 11
+fullBtn.TextSize = 10
 fullBtn.BorderSizePixel = 0
-fullBtn.Parent = pagePref
+fullBtn.Parent = actionBarRow
 Instance.new("UICorner", fullBtn).CornerRadius = UDim.new(0, 6)
 
 local selectAllBtn = Instance.new("TextButton")
-selectAllBtn.Size = UDim2.fromOffset(108, 30)
-selectAllBtn.Position = UDim2.fromOffset(230, 226)
+selectAllBtn.Size = UDim2.fromOffset(92, 34)
+selectAllBtn.Position = UDim2.fromOffset(194, 0)
 selectAllBtn.BackgroundColor3 = Color3.fromRGB(36, 44, 60)
 selectAllBtn.Text = "Select All"
 selectAllBtn.TextColor3 = Color3.fromRGB(210, 225, 248)
 selectAllBtn.Font = Enum.Font.GothamBold
-selectAllBtn.TextSize = 11
+selectAllBtn.TextSize = 10
 selectAllBtn.BorderSizePixel = 0
-selectAllBtn.Parent = pagePref
+selectAllBtn.Parent = actionBarRow
 Instance.new("UICorner", selectAllBtn).CornerRadius = UDim.new(0, 6)
 
---// PAGE 2: REEL 2
-local reelTitle = Instance.new("TextLabel")
-reelTitle.Size = UDim2.new(1, 0, 0, 20)
-reelTitle.Position = UDim2.fromOffset(0, 0)
-reelTitle.BackgroundTransparency = 1
-reelTitle.Text = "REEL 2 • MASTER & PATCH LIST"
-reelTitle.TextColor3 = Color3.fromRGB(220, 232, 248)
-reelTitle.Font = Enum.Font.GothamBold
-reelTitle.TextSize = 11
-reelTitle.TextXAlignment = Enum.TextXAlignment.Left
-reelTitle.Parent = pageReel2
+local chaseBarRow = Instance.new("Frame")
+chaseBarRow.Size = UDim2.fromOffset(ROW_W, 34)
+chaseBarRow.Position = UDim2.fromOffset(0, 224)
+chaseBarRow.BackgroundTransparency = 1
+chaseBarRow.Visible = false
+chaseBarRow.Parent = pagePref
+
+chaseToggleBtn = Instance.new("TextButton")
+chaseToggleBtn.Size = UDim2.fromOffset(58, 34)
+chaseToggleBtn.Position = UDim2.fromOffset(0, 0)
+chaseToggleBtn.BackgroundColor3 = Color3.fromRGB(42, 95, 65)
+chaseToggleBtn.Text = "CHASE"
+chaseToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+chaseToggleBtn.Font = Enum.Font.GothamBold
+chaseToggleBtn.TextSize = 10
+chaseToggleBtn.BorderSizePixel = 0
+chaseToggleBtn.Parent = chaseBarRow
+Instance.new("UICorner", chaseToggleBtn).CornerRadius = UDim.new(0, 6)
+
+chaseModeBtn = Instance.new("TextButton")
+chaseModeBtn.Size = UDim2.fromOffset(72, 34)
+chaseModeBtn.Position = UDim2.fromOffset(62, 0)
+chaseModeBtn.BackgroundColor3 = Color3.fromRGB(34, 44, 62)
+chaseModeBtn.Text = "Chase"
+chaseModeBtn.TextColor3 = Color3.fromRGB(140, 220, 255)
+chaseModeBtn.Font = Enum.Font.GothamBold
+chaseModeBtn.TextSize = 10
+chaseModeBtn.BorderSizePixel = 0
+chaseModeBtn.Parent = chaseBarRow
+Instance.new("UICorner", chaseModeBtn).CornerRadius = UDim.new(0, 6)
+
+local chaseSlowBtn = Instance.new("TextButton")
+chaseSlowBtn.Size = UDim2.fromOffset(26, 34)
+chaseSlowBtn.Position = UDim2.fromOffset(138, 0)
+chaseSlowBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
+chaseSlowBtn.Text = "-"
+chaseSlowBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
+chaseSlowBtn.Font = Enum.Font.GothamBold
+chaseSlowBtn.TextSize = 13
+chaseSlowBtn.BorderSizePixel = 0
+chaseSlowBtn.Parent = chaseBarRow
+Instance.new("UICorner", chaseSlowBtn).CornerRadius = UDim.new(0, 6)
+
+chaseSpeedLabel = Instance.new("TextLabel")
+chaseSpeedLabel.Size = UDim2.fromOffset(86, 34)
+chaseSpeedLabel.Position = UDim2.fromOffset(168, 0)
+chaseSpeedLabel.BackgroundColor3 = Color3.fromRGB(22, 27, 36)
+chaseSpeedLabel.Text = "0.12s"
+chaseSpeedLabel.TextColor3 = Color3.fromRGB(135, 220, 255)
+chaseSpeedLabel.Font = Enum.Font.GothamBold
+chaseSpeedLabel.TextSize = 10
+chaseSpeedLabel.BorderSizePixel = 0
+chaseSpeedLabel.Parent = chaseBarRow
+Instance.new("UICorner", chaseSpeedLabel).CornerRadius = UDim.new(0, 6)
+
+local chaseFastBtn = Instance.new("TextButton")
+chaseFastBtn.Size = UDim2.fromOffset(26, 34)
+chaseFastBtn.Position = UDim2.fromOffset(258, 0)
+chaseFastBtn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
+chaseFastBtn.Text = "+"
+chaseFastBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
+chaseFastBtn.Font = Enum.Font.GothamBold
+chaseFastBtn.TextSize = 13
+chaseFastBtn.BorderSizePixel = 0
+chaseFastBtn.Parent = chaseBarRow
+Instance.new("UICorner", chaseFastBtn).CornerRadius = UDim.new(0, 6)
+
+local bottomSwapBtn = Instance.new("TextButton")
+bottomSwapBtn.Size = UDim2.fromOffset(SWAP_BTN_W, 34)
+bottomSwapBtn.Position = UDim2.fromOffset(290, 224)
+bottomSwapBtn.BackgroundColor3 = Color3.fromRGB(52, 66, 92)
+bottomSwapBtn.Text = "Swap"
+bottomSwapBtn.TextColor3 = Color3.fromRGB(175, 225, 255)
+bottomSwapBtn.Font = Enum.Font.GothamBold
+bottomSwapBtn.TextSize = 10
+bottomSwapBtn.BorderSizePixel = 0
+bottomSwapBtn.Parent = pagePref
+Instance.new("UICorner", bottomSwapBtn).CornerRadius = UDim.new(0, 6)
+
+--// PAGE 2: REEL 2 (Deteksi Target + Peta Dimmer + Master + Patch List)
+chaseStatusLabel = Instance.new("TextLabel")
+chaseStatusLabel.Size = UDim2.new(1, 0, 0, 32)
+chaseStatusLabel.Position = UDim2.fromOffset(0, 0)
+chaseStatusLabel.BackgroundColor3 = Color3.fromRGB(22, 27, 36)
+chaseStatusLabel.Text = "Chase OFF • Target: 0 device • Dim: -"
+chaseStatusLabel.TextColor3 = Color3.fromRGB(165, 220, 255)
+chaseStatusLabel.Font = Enum.Font.GothamMedium
+chaseStatusLabel.TextSize = 10
+chaseStatusLabel.TextWrapped = true
+chaseStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+chaseStatusLabel.BorderSizePixel = 0
+chaseStatusLabel.Parent = pageReel2
+Instance.new("UICorner", chaseStatusLabel).CornerRadius = UDim.new(0, 6)
+
+local statusPad = Instance.new("UIPadding", chaseStatusLabel)
+statusPad.PaddingLeft = UDim.new(0, 8)
+statusPad.PaddingRight = UDim.new(0, 8)
 
 local blackoutBtn = Instance.new("TextButton")
-blackoutBtn.Size = UDim2.fromOffset(162, 28)
-blackoutBtn.Position = UDim2.fromOffset(0, 24)
+blackoutBtn.Size = UDim2.fromOffset(108, 26)
+blackoutBtn.Position = UDim2.fromOffset(0, 38)
 blackoutBtn.BackgroundColor3 = Color3.fromRGB(135, 34, 42)
 blackoutBtn.Text = "BLACKOUT (0)"
 blackoutBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 blackoutBtn.Font = Enum.Font.GothamBold
-blackoutBtn.TextSize = 11
+blackoutBtn.TextSize = 10
 blackoutBtn.BorderSizePixel = 0
 blackoutBtn.Parent = pageReel2
 Instance.new("UICorner", blackoutBtn).CornerRadius = UDim.new(0, 6)
 
 local masterFullBtn = Instance.new("TextButton")
-masterFullBtn.Size = UDim2.fromOffset(164, 28)
-masterFullBtn.Position = UDim2.fromOffset(170, 24)
+masterFullBtn.Size = UDim2.fromOffset(110, 26)
+masterFullBtn.Position = UDim2.fromOffset(112, 38)
 masterFullBtn.BackgroundColor3 = Color3.fromRGB(38, 92, 168)
-masterFullBtn.Text = "ALL DIMMER 255"
+masterFullBtn.Text = "ALL DIM 255"
 masterFullBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 masterFullBtn.Font = Enum.Font.GothamBold
-masterFullBtn.TextSize = 11
+masterFullBtn.TextSize = 10
 masterFullBtn.BorderSizePixel = 0
 masterFullBtn.Parent = pageReel2
 Instance.new("UICorner", masterFullBtn).CornerRadius = UDim.new(0, 6)
 
 local clearAllBtn = Instance.new("TextButton")
-clearAllBtn.Size = UDim2.new(1, 0, 0, 26)
-clearAllBtn.Position = UDim2.fromOffset(0, 56)
+clearAllBtn.Size = UDim2.fromOffset(108, 26)
+clearAllBtn.Position = UDim2.fromOffset(226, 38)
 clearAllBtn.BackgroundColor3 = Color3.fromRGB(76, 28, 36)
-clearAllBtn.Text = "HAPUS SEMUA FIXTURE (UNIVERSE AKTIF)"
+clearAllBtn.Text = "CLEAR PATCH"
 clearAllBtn.TextColor3 = Color3.fromRGB(255, 180, 185)
 clearAllBtn.Font = Enum.Font.GothamBold
-clearAllBtn.TextSize = 11
+clearAllBtn.TextSize = 10
 clearAllBtn.BorderSizePixel = 0
 clearAllBtn.Parent = pageReel2
 Instance.new("UICorner", clearAllBtn).CornerRadius = UDim.new(0, 6)
 
 local patchDetailBox = Instance.new("TextLabel")
-patchDetailBox.Size = UDim2.new(1, 0, 0, 178)
-patchDetailBox.Position = UDim2.fromOffset(0, 88)
+patchDetailBox.Size = UDim2.new(1, 0, 0, 196)
+patchDetailBox.Position = UDim2.fromOffset(0, 70)
 patchDetailBox.BackgroundColor3 = Color3.fromRGB(20, 24, 33)
 patchDetailBox.Text = "Belum ada fixture di-patch."
 patchDetailBox.TextColor3 = Color3.fromRGB(190, 205, 228)
@@ -1006,27 +1350,6 @@ local function syncParamAndFader()
 	faderValueLabel.Text = formatRatioText(state.activeParam, ratio)
 end
 
-local function getTargetFixtures(): { PatchedItem }
-	local list = state.patchedByUniv[state.universe] or {}
-	local targets: { PatchedItem } = {}
-	local anySelected = false
-
-	for idx, isSel in pairs(state.selectedIndices) do
-		if isSel and list[idx] then
-			anySelected = true
-			table.insert(targets, list[idx])
-		end
-	end
-
-	if not anySelected then
-		for _, item in ipairs(list) do
-			table.insert(targets, item)
-		end
-	end
-
-	return targets
-end
-
 local function applyRatioToTargets(paramName: string, ratio: number)
 	local r = math.clamp(ratio, 0, 1)
 	state.paramRatios[paramName] = r
@@ -1035,7 +1358,8 @@ local function applyRatioToTargets(paramName: string, ratio: number)
 	local coarseVal = math.clamp(math.floor(scaled), MIN_VALUE, MAX_VALUE)
 	local fineVal = math.clamp(math.floor((scaled - coarseVal) * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
 
-	for _, item in ipairs(getTargetFixtures()) do
+	local targets = getTargetFixtures()
+	for _, item in ipairs(targets) do
 		local offset = item.Profile[paramName]
 		if type(offset) == "number" then
 			sendChannelValue(state.universe, item.Address + offset, coarseVal, false)
@@ -1053,6 +1377,24 @@ local function applyRatioToTargets(paramName: string, ratio: number)
 	if paramName == state.activeParam then
 		faderFill.Size = UDim2.new(r, 0, 1, 0)
 		faderValueLabel.Text = formatRatioText(paramName, r)
+	end
+end
+
+local function refreshBottomSwapUI()
+	actionBarRow.Visible = not state.bottomChaseMode
+	chaseBarRow.Visible = state.bottomChaseMode
+	bottomSwapBtn.BackgroundColor3 = state.bottomChaseMode
+		and Color3.fromRGB(48, 92, 165)
+		or Color3.fromRGB(52, 66, 92)
+end
+
+local function refreshChaseUI()
+	local mode = CHASE_MODES[state.chaseModeIdx] or "Chase"
+	chaseModeBtn.Text = mode
+	chaseSpeedLabel.Text = string.format("%.2fs", state.chaseStepDelay)
+	if not state.chaseRunning then
+		local targets, explicitSel = getTargetFixtures()
+		chaseStatusLabel.Text = mode .. " OFF • " .. summarizeTargetsAndDimmers(targets, explicitSel)
 	end
 end
 
@@ -1106,28 +1448,36 @@ local function refreshGridAndLabels()
 		end)
 
 		table.insert(badgeParts, "#" .. tostring(idx) .. "(" .. tag .. "@" .. tostring(item.Address) .. ")")
+		local dimCh = getDimmerChannel(item)
+		local dimText = dimCh and ("DimCh:" .. tostring(dimCh)) or "NoDim"
+		local selMark = isSel and "*" or " "
 		table.insert(detailLines, string.format(
-			"#%d | %-19s | Ch %d-%d (Span %d)",
+			"%s#%d %-18s %d-%d %s",
+			selMark,
 			idx,
 			item.Type,
 			item.Address,
 			item.EndAddress,
-			item.Profile.Span or 8
+			dimText
 		))
 	end
 
+	local targets, explicitSel = getTargetFixtures()
 	if #badgeParts == 0 then
 		addrBadge.Text = "U" .. tostring(state.universe) .. " • Kosong"
 		patchDetailBox.Text = "Belum ada fixture di Universe " .. tostring(state.universe) .. ".\nRemote: " .. remoteSrc .. "\nAtur count (-/+) lalu klik '+ Patch'."
 	else
 		addrBadge.Text = "U" .. tostring(state.universe) .. " • " .. table.concat(badgeParts, " ")
-		patchDetailBox.Text = "Remote: " .. remoteSrc .. "\n" .. table.concat(detailLines, "\n")
+		patchDetailBox.Text = summarizeTargetsAndDimmers(targets, explicitSel) .. "\n" .. table.concat(detailLines, "\n")
 	end
 
+	refreshBottomSwapUI()
+	refreshChaseUI()
 	syncParamAndFader()
 end
 
 local function clearCurrentUniverseFixtures()
+	stopDimmerChase(false)
 	local univ = state.universe
 	ensureUniverse(univ)
 
@@ -1203,6 +1553,7 @@ addFixtureBtn.MouseButton1Click:Connect(function()
 end)
 
 univBtn.MouseButton1Click:Connect(function()
+	stopDimmerChase(true)
 	state.universe = (state.universe == 1) and 2 or 1
 	ensureUniverse(state.universe)
 	state.selectedIndices = {}
@@ -1251,7 +1602,37 @@ selectAllBtn.MouseButton1Click:Connect(function()
 	refreshGridAndLabels()
 end)
 
+bottomSwapBtn.MouseButton1Click:Connect(function()
+	state.bottomChaseMode = not state.bottomChaseMode
+	refreshBottomSwapUI()
+end)
+
+-- Universal Dimmer Chase Controls (Bottom Swap Bar in Preferensi)
+chaseToggleBtn.MouseButton1Click:Connect(function()
+	if state.chaseRunning then
+		stopDimmerChase(true)
+	else
+		startDimmerChase()
+	end
+end)
+
+chaseModeBtn.MouseButton1Click:Connect(function()
+	state.chaseModeIdx = (state.chaseModeIdx % #CHASE_MODES) + 1
+	refreshChaseUI()
+end)
+
+chaseSlowBtn.MouseButton1Click:Connect(function()
+	state.chaseStepDelay = math.clamp(state.chaseStepDelay + 0.02, 0.02, 1.0)
+	refreshChaseUI()
+end)
+
+chaseFastBtn.MouseButton1Click:Connect(function()
+	state.chaseStepDelay = math.clamp(state.chaseStepDelay - 0.02, 0.02, 1.0)
+	refreshChaseUI()
+end)
+
 blackoutBtn.MouseButton1Click:Connect(function()
+	stopDimmerChase(false)
 	state.paramRatios.Dimmer = 0
 	state.paramRatios.Shutter = 0
 	local list = state.patchedByUniv[state.universe] or {}
@@ -1267,6 +1648,7 @@ blackoutBtn.MouseButton1Click:Connect(function()
 end)
 
 masterFullBtn.MouseButton1Click:Connect(function()
+	stopDimmerChase(false)
 	state.paramRatios.Dimmer = 1
 	local list = state.patchedByUniv[state.universe] or {}
 	for _, item in ipairs(list) do
