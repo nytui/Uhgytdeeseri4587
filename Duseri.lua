@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (380x400) - Main + Preferensi + Reel 2 + Save Modal
+-- DMX Controller UI (380x400) - Mein + Preferensi + Reel 2 + Save Modal
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -14,6 +14,7 @@ local MAX_CHANNELS = 512
 local MIN_VALUE = 0
 local MAX_VALUE = 255
 local SEND_THROTTLE = 0.035
+local MAX_PACKETS_PER_FRAME = 45
 local MAX_PATCH_COUNT = 32
 local PAN_MAX_DEG = 540
 local TILT_MAX_DEG = 270
@@ -316,6 +317,9 @@ local state = {
 	univBuffers = {} :: { [number]: buffer },
 	lastSendTime = {} :: { [string]: number },
 	lastSentVal = {} :: { [string]: number },
+	txQueueOrder = {} :: { string },
+	txQueueData = {} :: { [string]: { ch: number, val: number } },
+	txCursor = 1,
 	chaseRunning = false,
 	chaseSession = 0,
 	chaseModeIdx = 1,
@@ -367,6 +371,49 @@ end
 ensureUniverse(1)
 ensureUniverse(2)
 
+local function fireDmxPacket(channel: number, val: number)
+	if not udpRemote then
+		udpRemote, remoteSrc = findUdpDmxRemote()
+	end
+	if udpRemote then
+		local buf = buffer.create(3)
+		buffer.writeu16(buf, 0, channel)
+		buffer.writeu8(buf, 2, val)
+		pcall(function()
+			udpRemote:FireServer(buf)
+		end)
+	end
+end
+
+local function enqueueDmxPacket(key: string, channel: number, val: number)
+	if not state.txQueueData[key] then
+		table.insert(state.txQueueOrder, key)
+	end
+	state.txQueueData[key] = { ch = channel, val = val }
+end
+
+local function flushDmxQueue(maxCount: number)
+	local sent = 0
+	local total = #state.txQueueOrder
+	while state.txCursor <= total and sent < maxCount do
+		local key = state.txQueueOrder[state.txCursor]
+		state.txCursor += 1
+		local pkt = state.txQueueData[key]
+		if pkt then
+			state.txQueueData[key] = nil
+			state.lastSendTime[key] = os.clock()
+			state.lastSentVal[key] = pkt.val
+			fireDmxPacket(pkt.ch, pkt.val)
+			sent += 1
+		end
+	end
+
+	if state.txCursor > #state.txQueueOrder then
+		table.clear(state.txQueueOrder)
+		state.txCursor = 1
+	end
+end
+
 local function sendChannelValue(univ: number, channel: number, rawVal: number, bypassThrottle: boolean?)
 	if channel < 1 or channel > MAX_CHANNELS then return end
 	local val = math.clamp(math.floor(rawVal + 0.5), MIN_VALUE, MAX_VALUE)
@@ -378,32 +425,59 @@ local function sendChannelValue(univ: number, channel: number, rawVal: number, b
 	local lastT = state.lastSendTime[key] or 0
 	local lastV = state.lastSentVal[key]
 
-	if not bypassThrottle then
-		if lastV == val then return end
-		if (now - lastT) < SEND_THROTTLE then return end
+	if bypassThrottle then
+		enqueueDmxPacket(key, channel, val)
+		return
+	end
+
+	if lastV == val then return end
+	if (now - lastT) < SEND_THROTTLE then
+		enqueueDmxPacket(key, channel, val)
+		return
 	end
 
 	state.lastSendTime[key] = now
 	state.lastSentVal[key] = val
+	state.txQueueData[key] = nil
+	fireDmxPacket(channel, val)
+end
 
-	if not udpRemote then
-		udpRemote, remoteSrc = findUdpDmxRemote()
-	end
-
-	if udpRemote then
-		local buf = buffer.create(3)
-		buffer.writeu16(buf, 0, channel)
-		buffer.writeu8(buf, 2, val)
-		pcall(function()
-			udpRemote:FireServer(buf)
-		end)
+local function ensureShutterOpenIfNeeded(univ: number, item: PatchedItem, dimmerVal: number, bypassThrottle: boolean?)
+	if dimmerVal <= 0 then return end
+	local shOff = item.Profile.Shutter
+	if type(shOff) == "number" then
+		local shCh = item.Address + shOff
+		if shCh >= 1 and shCh <= MAX_CHANNELS then
+			ensureUniverse(univ)
+			local curShutter = buffer.readu8(state.univBuffers[univ], shCh - 1)
+			if curShutter == 0 then
+				state.paramRatios.Shutter = 1
+				sendChannelValue(univ, shCh, MAX_VALUE, bypassThrottle)
+			end
+		end
 	end
 end
 
 local function applyCurrentRatiosToItem(univ: number, item: PatchedItem, bypassThrottle: boolean?)
 	local prof = item.Profile
+	local priorityKeys = { "Dimmer", "Shutter", "Pan", "Tilt" }
+	local sentMap: { [string]: boolean } = {}
+
+	for _, key in ipairs(priorityKeys) do
+		local offset = prof[key]
+		if type(offset) == "number" then
+			sentMap[key] = true
+			local ch = item.Address + offset
+			if ch >= 1 and ch <= MAX_CHANNELS then
+				local ratio = state.paramRatios[key] or 0
+				local val = math.clamp(math.floor(ratio * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
+				sendChannelValue(univ, ch, val, bypassThrottle)
+			end
+		end
+	end
+
 	for key, offset in pairs(prof) do
-		if key ~= "Group" and key ~= "Span" and type(offset) == "number" then
+		if not sentMap[key] and key ~= "Group" and key ~= "Span" and type(offset) == "number" then
 			local ch = item.Address + offset
 			if ch >= 1 and ch <= MAX_CHANNELS then
 				local ratio = state.paramRatios[key] or 0
@@ -495,6 +569,8 @@ local function patchDevicesBatch(devType: string, count: number)
 		applyCurrentRatiosToItem(univ, item, true)
 	end
 
+	flushDmxQueue(MAX_PACKETS_PER_FRAME)
+
 	state.universe = activeUniv
 	state.selectedIndices = {}
 	for _, item in ipairs(newlyAdded) do
@@ -535,6 +611,19 @@ local function getDimmerChannel(item: PatchedItem): number?
 		if ch >= 1 and ch <= MAX_CHANNELS then return ch end
 	end
 	return nil
+end
+
+local function getFixtureCurrentRatio(univ: number, item: PatchedItem, paramKey: string, fallbackRatio: number): number
+	ensureUniverse(univ)
+	local off = item.Profile[paramKey]
+	if type(off) == "number" then
+		local ch = item.Address + off
+		if ch >= 1 and ch <= MAX_CHANNELS then
+			local rawVal = buffer.readu8(state.univBuffers[univ], ch - 1)
+			return rawVal / MAX_VALUE
+		end
+	end
+	return fallbackRatio
 end
 
 local function summarizeTargetsAndDimmers(targets: { PatchedItem }, explicitSelected: boolean): string
@@ -771,7 +860,7 @@ local function startDimmerChase(forcePulse: boolean?)
 
 			for _, item in ipairs(targets) do
 				local dimCh = getDimmerChannel(item)
-				if dimCh then table.insert(dimmerTargets, { item = item, ch = dimCh }) end
+				if dimCh then table.insert(dimTargets, { item = item, ch = dimCh }) end
 			end
 
 			local n = #dimmerTargets
@@ -780,7 +869,12 @@ local function startDimmerChase(forcePulse: boolean?)
 				local activeSet, labelHit = getActiveIndicesForStep(n, step, mode)
 				for i, entry in ipairs(dimmerTargets) do
 					if not state.chaseRunning or (state.chaseSession ~= mySession) then return end
-					sendChannelValue(univ, entry.ch, activeSet[i] and state.chasePeakDimmer or 0, false)
+					if activeSet[i] then
+						ensureShutterOpenIfNeeded(univ, entry.item, state.chasePeakDimmer, false)
+						sendChannelValue(univ, entry.ch, state.chasePeakDimmer, false)
+					else
+						sendChannelValue(univ, entry.ch, 0, false)
+					end
 				end
 
 				if state.chasePulseMode or mode == "Blink" then
@@ -981,8 +1075,11 @@ local function applyOrToggleTargetsShape(forceTurnOff: boolean?, restoreOnStop: 
 
 	for _, item in ipairs(targets) do
 		local prev = slots[item.Index]
-		local keepBasePan = (prev and prev.running) and prev.basePan or (state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO)
-		local keepBaseTilt = (prev and prev.running) and prev.baseTilt or (state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO)
+		local actualPan = getFixtureCurrentRatio(univ, item, "Pan", state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO)
+		local actualTilt = getFixtureCurrentRatio(univ, item, "Tilt", state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO)
+
+		local keepBasePan = (prev and prev.running) and prev.basePan or actualPan
+		local keepBaseTilt = (prev and prev.running) and prev.baseTilt or actualTilt
 
 		local newSlot: FixtureShapeSlot = {
 			running = true,
@@ -1098,6 +1195,7 @@ local function stepCueTransition(dt: number)
 end
 
 local function stepShapeFrame(dt: number)
+	flushDmxQueue(MAX_PACKETS_PER_FRAME)
 	stepCueTransition(dt)
 
 	state.shapeAccum += dt
@@ -1472,14 +1570,17 @@ local function triggerStandbyHold(beamOn: boolean)
 
 	for _, item in ipairs(list) do
 		if type(item.Profile.Dimmer) == "number" then
-			sendChannelValue(univ, item.Address + item.Profile.Dimmer, dimVal, false)
+			if beamOn then
+				ensureShutterOpenIfNeeded(univ, item, dimVal, true)
+			end
+			sendChannelValue(univ, item.Address + item.Profile.Dimmer, dimVal, true)
 		end
 		if not beamOn then
 			if type(item.Profile.Shutter) == "number" then
-				sendChannelValue(univ, item.Address + item.Profile.Shutter, 0, false)
+				sendChannelValue(univ, item.Address + item.Profile.Shutter, 0, true)
 			end
 			if type(item.Profile.Effect) == "number" and item.Profile.Group == "Strobe1000W" then
-				sendChannelValue(univ, item.Address + item.Profile.Effect, 0, false)
+				sendChannelValue(univ, item.Address + item.Profile.Effect, 0, true)
 			end
 		end
 	end
@@ -1498,12 +1599,12 @@ local function releaseMiniBrute()
 		local dimOff = item.Profile.Dimmer
 		if type(dimOff) == "number" then
 			local ch = item.Address + dimOff
-			sendChannelValue(univ, ch, state.bruteSavedChannels[ch] or 0, false)
+			sendChannelValue(univ, ch, state.bruteSavedChannels[ch] or 0, true)
 		end
 		local wOff = item.Profile.White
 		if type(wOff) == "number" then
 			local ch = item.Address + wOff
-			sendChannelValue(univ, ch, state.bruteSavedChannels[ch] or 0, false)
+			sendChannelValue(univ, ch, state.bruteSavedChannels[ch] or 0, true)
 		end
 	end
 	table.clear(state.bruteSavedChannels)
@@ -1526,17 +1627,18 @@ local function startMiniBrute()
 	local targets = getTargetFixtures()
 
 	for _, item in ipairs(targets) do
+		ensureShutterOpenIfNeeded(univ, item, MAX_VALUE, true)
 		local dimOff = item.Profile.Dimmer
 		if type(dimOff) == "number" then
 			local ch = item.Address + dimOff
 			state.bruteSavedChannels[ch] = buffer.readu8(buf, ch - 1)
-			sendChannelValue(univ, ch, MAX_VALUE, false)
+			sendChannelValue(univ, ch, MAX_VALUE, true)
 		end
 		local wOff = item.Profile.White
 		if type(wOff) == "number" then
 			local ch = item.Address + wOff
 			state.bruteSavedChannels[ch] = buffer.readu8(buf, ch - 1)
-			sendChannelValue(univ, ch, MAX_VALUE, false)
+			sendChannelValue(univ, ch, MAX_VALUE, true)
 		end
 	end
 
@@ -2490,6 +2592,10 @@ local function applyRatioToTargets(paramName: string, ratio: number)
 			elseif paramName == "Tilt" then slot.baseTilt = r end
 		end
 
+		if paramName == "Dimmer" and coarseVal > 0 then
+			ensureShutterOpenIfNeeded(state.universe, item, coarseVal, false)
+		end
+
 		local offset = item.Profile[paramName]
 		if type(offset) == "number" then
 			sendChannelValue(state.universe, item.Address + offset, coarseVal, false)
@@ -2617,7 +2723,7 @@ local function clearCurrentUniverseFixtures()
 	for _, item in ipairs(list) do
 		for key, offset in pairs(item.Profile) do
 			if key ~= "Group" and key ~= "Span" and type(offset) == "number" then
-				sendChannelValue(univ, item.Address + offset, 0, false)
+				sendChannelValue(univ, item.Address + offset, 0, true)
 			end
 		end
 	end
@@ -2651,10 +2757,12 @@ local function triggerAllDim255()
 	state.paramRatios.Dimmer = 1
 	local list = state.patchedByUniv[state.universe] or {}
 	for _, item in ipairs(list) do
+		ensureShutterOpenIfNeeded(state.universe, item, MAX_VALUE, true)
 		if type(item.Profile.Dimmer) == "number" then
 			sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true)
 		end
 	end
+	flushDmxQueue(MAX_PACKETS_PER_FRAME)
 	setLiveStatus("ALL DIM 255")
 	syncParamAndFader()
 end
