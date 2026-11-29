@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Spread Fader di Bawah Bagian Shape
+-- DMX Controller UI (380x400) - Fix Drag Window + Semua Fader + Spread di Bawah Shape
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -826,12 +826,12 @@ do
 
 	local tLbl = Instance.new("TextLabel")
 	tLbl.Size = UDim2.new(0, 124, 1, 0); tLbl.Position = UDim2.fromOffset(10, 0); tLbl.BackgroundTransparency = 1
-	tLbl.ZIndex = 4; tLbl.Text = "DMX 512 • 380x400"; tLbl.TextColor3 = Color3.fromRGB(235, 240, 250)
+	tLbl.Active = false; tLbl.ZIndex = 4; tLbl.Text = "DMX 512 • 380x400"; tLbl.TextColor3 = Color3.fromRGB(235, 240, 250)
 	tLbl.Font = Enum.Font.GothamBold; tLbl.TextSize = 11; tLbl.TextXAlignment = Enum.TextXAlignment.Left; tLbl.Parent = hdr
 
 	local aBadge = Instance.new("TextLabel")
 	aBadge.Size = UDim2.new(0, 180, 1, 0); aBadge.Position = UDim2.fromOffset(136, 0); aBadge.BackgroundTransparency = 1
-	aBadge.ZIndex = 4; aBadge.Text = "U1 • Kosong"; aBadge.TextColor3 = Color3.fromRGB(120, 200, 255)
+	aBadge.Active = false; aBadge.ZIndex = 4; aBadge.Text = "U1 • Kosong"; aBadge.TextColor3 = Color3.fromRGB(120, 200, 255)
 	aBadge.Font = Enum.Font.GothamMedium; aBadge.TextSize = 10; aBadge.TextTruncate = Enum.TextTruncate.AtEnd
 	aBadge.TextXAlignment = Enum.TextXAlignment.Right; aBadge.Parent = hdr
 	state.ui.addrBadge = aBadge
@@ -867,15 +867,15 @@ do
 
 	local vp = Instance.new("Frame")
 	vp.Size = UDim2.new(1, -16, 0, BODY_H); vp.Position = UDim2.fromOffset(8, 72)
-	vp.BackgroundTransparency = 1; vp.Active = true; vp.ClipsDescendants = true; vp.ZIndex = 3; vp.Parent = mf
+	vp.BackgroundTransparency = 1; vp.Active = false; vp.ClipsDescendants = true; vp.ZIndex = 3; vp.Parent = mf
 
 	local pMain = Instance.new("Frame"); pMain.Size = UDim2.fromScale(1, 1); pMain.BackgroundTransparency = 1; pMain.Visible = true; pMain.ZIndex = 4; pMain.Parent = vp
 	local pPref = Instance.new("ScrollingFrame")
 	pPref.Size = UDim2.fromScale(1, 1); pPref.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pPref.BorderSizePixel = 0
-	pPref.ScrollBarThickness = 4; pPref.ScrollingEnabled = true; pPref.Visible = false; pPref.ZIndex = 5; pPref.CanvasSize = UDim2.fromOffset(0, 494); pPref.Parent = vp
+	pPref.ScrollBarThickness = 4; pPref.ScrollingEnabled = true; pPref.Active = true; pPref.Visible = false; pPref.ZIndex = 5; pPref.CanvasSize = UDim2.fromOffset(0, 494); pPref.Parent = vp
 	local pReel = Instance.new("ScrollingFrame")
 	pReel.Size = UDim2.fromScale(1, 1); pReel.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pReel.BorderSizePixel = 0
-	pReel.ScrollBarThickness = 4; pReel.ScrollingEnabled = true; pReel.Visible = false; pReel.ZIndex = 5; pReel.CanvasSize = UDim2.fromOffset(0, 326); pReel.Parent = vp
+	pReel.ScrollBarThickness = 4; pReel.ScrollingEnabled = true; pReel.Active = true; pReel.Visible = false; pReel.ZIndex = 5; pReel.CanvasSize = UDim2.fromOffset(0, 326); pReel.Parent = vp
 
 	local function snapPage(idx: number)
 		pMain.Visible = (idx == 0); pPref.Visible = (idx == 1); pReel.Visible = (idx == 2)
@@ -986,12 +986,12 @@ do
 
 	local pSum = Instance.new("TextLabel")
 	pSum.Size = UDim2.fromOffset(BODY_W - 6, 18); pSum.Position = UDim2.fromOffset(0, 27); pSum.BackgroundTransparency = 1
-	pSum.ZIndex = 6; pSum.TextColor3 = Color3.fromRGB(165, 210, 255); pSum.Font = Enum.Font.GothamMedium; pSum.TextSize = 10
+	pSum.Active = false; pSum.ZIndex = 6; pSum.TextColor3 = Color3.fromRGB(165, 210, 255); pSum.Font = Enum.Font.GothamMedium; pSum.TextSize = 10
 	pSum.TextXAlignment = Enum.TextXAlignment.Left; pSum.Parent = pPref
 
 	local gFrame = Instance.new("ScrollingFrame")
 	gFrame.Size = UDim2.fromOffset(BODY_W - 6, 96); gFrame.Position = UDim2.fromOffset(0, 48)
-	gFrame.BackgroundColor3 = Color3.fromRGB(20, 24, 33); gFrame.BorderSizePixel = 0; gFrame.ScrollBarThickness = 3; gFrame.ZIndex = 6; gFrame.Parent = pPref
+	gFrame.BackgroundColor3 = Color3.fromRGB(20, 24, 33); gFrame.BorderSizePixel = 0; gFrame.ScrollBarThickness = 3; gFrame.Active = true; gFrame.ZIndex = 6; gFrame.Parent = pPref
 	Instance.new("UICorner", gFrame).CornerRadius = UDim.new(0, 6)
 	local gLay = Instance.new("UIGridLayout", gFrame); gLay.CellSize = UDim2.fromOffset(66, 40); gLay.CellPadding = UDim2.fromOffset(4, 4)
 	gLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() gFrame.CanvasSize = UDim2.fromOffset(0, gLay.AbsoluteContentSize.Y + 8) end)
@@ -1000,16 +1000,25 @@ do
 	local pPill = mBtn(pPref, UDim2.fromOffset(274, 30), UDim2.fromOffset(42, 152), Color3.fromRGB(28, 34, 46), "Dimmer", Color3.fromRGB(130, 215, 255), 11)
 	local pNext = mBtn(pPref, UDim2.fromOffset(34, 30), UDim2.fromOffset(320, 152), Color3.fromRGB(32, 38, 50), "▷", Color3.fromRGB(230, 238, 250), 12)
 
-	local fTrack = Instance.new("Frame"); fTrack.Size = UDim2.fromOffset(BODY_W - 6, 38); fTrack.Position = UDim2.fromOffset(0, 188); fTrack.BackgroundColor3 = Color3.fromRGB(25, 30, 41); fTrack.ZIndex = 6; fTrack.Parent = pPref
+	-- Fader Utama (langsung Active = true di fTrack)
+	local fTrack = Instance.new("Frame")
+	fTrack.Size = UDim2.fromOffset(BODY_W - 6, 38); fTrack.Position = UDim2.fromOffset(0, 188)
+	fTrack.BackgroundColor3 = Color3.fromRGB(25, 30, 41); fTrack.BorderSizePixel = 0; fTrack.Active = true; fTrack.ZIndex = 6; fTrack.Parent = pPref
 	Instance.new("UICorner", fTrack).CornerRadius = UDim.new(0, 6)
-	local fFill = Instance.new("Frame"); fFill.Size = UDim2.new(0, 0, 1, 0); fFill.BackgroundColor3 = Color3.fromRGB(58, 125, 220); fFill.ZIndex = 7; fFill.Parent = fTrack
+
+	local fFill = Instance.new("Frame")
+	fFill.Size = UDim2.new(0, 0, 1, 0); fFill.BackgroundColor3 = Color3.fromRGB(58, 125, 220)
+	fFill.BorderSizePixel = 0; fFill.Active = false; fFill.ZIndex = 7; fFill.Parent = fTrack
 	Instance.new("UICorner", fFill).CornerRadius = UDim.new(0, 6)
-	local fVal = Instance.new("TextLabel"); fVal.Size = UDim2.new(1, -12, 1, 0); fVal.Position = UDim2.fromOffset(6, 0); fVal.BackgroundTransparency = 1; fVal.ZIndex = 8; fVal.Text = "0 (0%)"; fVal.TextColor3 = Color3.fromRGB(245, 248, 255); fVal.Font = Enum.Font.GothamBold; fVal.TextSize = 12; fVal.TextXAlignment = Enum.TextXAlignment.Right; fVal.Parent = fTrack
-	local fHit = Instance.new("TextButton"); fHit.Size = UDim2.fromScale(1, 1); fHit.BackgroundTransparency = 1; fHit.Text = ""; fHit.ZIndex = 9; fHit.Parent = fTrack
+
+	local fVal = Instance.new("TextLabel")
+	fVal.Size = UDim2.new(1, -12, 1, 0); fVal.Position = UDim2.fromOffset(6, 0); fVal.BackgroundTransparency = 1
+	fVal.Active = false; fVal.ZIndex = 8; fVal.Text = "0 (0%)"; fVal.TextColor3 = Color3.fromRGB(245, 248, 255)
+	fVal.Font = Enum.Font.GothamBold; fVal.TextSize = 12; fVal.TextXAlignment = Enum.TextXAlignment.Right; fVal.Parent = fTrack
 
 	-- Save Modal
 	local mOv = Instance.new("Frame"); mOv.Size = UDim2.fromScale(1, 1); mOv.BackgroundColor3 = Color3.fromRGB(8, 10, 15); mOv.BackgroundTransparency = 0.35; mOv.Visible = false; mOv.Active = true; mOv.ZIndex = 20; mOv.Parent = mf
-	local mCard = Instance.new("Frame"); mCard.Size = UDim2.fromOffset(316, 138); mCard.Position = UDim2.new(0.5, -158, 0.5, -69); mCard.BackgroundColor3 = Color3.fromRGB(20, 25, 35); mCard.ZIndex = 21; mCard.Parent = mOv
+	local mCard = Instance.new("Frame"); mCard.Size = UDim2.fromOffset(316, 138); mCard.Position = UDim2.new(0.5, -158, 0.5, -69); mCard.BackgroundColor3 = Color3.fromRGB(20, 25, 35); mCard.Active = true; mCard.ZIndex = 21; mCard.Parent = mOv
 	Instance.new("UICorner", mCard).CornerRadius = UDim.new(0, 10)
 	local kBtn = mBtn(mCard, UDim2.fromOffset(146, 28), UDim2.fromOffset(156, 14), Color3.fromRGB(32, 41, 56), "C1  ▾", Color3.fromRGB(145, 220, 255), 11, 22)
 	local nBox = Instance.new("TextBox"); nBox.Size = UDim2.fromOffset(224, 28); nBox.Position = UDim2.fromOffset(78, 50); nBox.BackgroundColor3 = Color3.fromRGB(28, 34, 46); nBox.PlaceholderText = "nama"; nBox.TextColor3 = Color3.fromRGB(245, 249, 255); nBox.Font = Enum.Font.GothamMedium; nBox.TextSize = 11; nBox.ZIndex = 22; nBox.Parent = mCard
@@ -1083,36 +1092,33 @@ do
 	local srPls = mBtn(pPref, UDim2.fromOffset(26, 32), UDim2.fromOffset(146, 418), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
 	local boPref = mBtn(pPref, UDim2.fromOffset(172, 32), UDim2.fromOffset(178, 418), Color3.fromRGB(135, 34, 42), "Blackout", Color3.fromRGB(255, 255, 255), 10)
 
-	-- Fader Spread di bagian bawah menu Shape (y = 456)
+	-- Fader Spread di bagian bawah menu Shape (langsung Active = true di sprTrack)
 	local sprTrack = Instance.new("Frame")
 	sprTrack.Size = UDim2.fromOffset(BODY_W - 6, 32)
 	sprTrack.Position = UDim2.fromOffset(0, 456)
 	sprTrack.BackgroundColor3 = Color3.fromRGB(25, 30, 41)
-	sprTrack.BorderSizePixel = 0; sprTrack.ZIndex = 6; sprTrack.Parent = pPref
+	sprTrack.BorderSizePixel = 0; sprTrack.Active = true; sprTrack.ZIndex = 6; sprTrack.Parent = pPref
 	Instance.new("UICorner", sprTrack).CornerRadius = UDim.new(0, 6)
 
 	local sprFill = Instance.new("Frame")
 	sprFill.Size = UDim2.new(1, 0, 1, 0)
 	sprFill.BackgroundColor3 = Color3.fromRGB(165, 108, 36)
-	sprFill.BorderSizePixel = 0; sprFill.ZIndex = 7; sprFill.Parent = sprTrack
+	sprFill.BorderSizePixel = 0; sprFill.Active = false; sprFill.ZIndex = 7; sprFill.Parent = sprTrack
 	Instance.new("UICorner", sprFill).CornerRadius = UDim.new(0, 6)
 	state.ui.spreadFill = sprFill
 
 	local sprTitle = Instance.new("TextLabel")
 	sprTitle.Size = UDim2.new(0.55, 0, 1, 0); sprTitle.Position = UDim2.fromOffset(8, 0)
-	sprTitle.BackgroundTransparency = 1; sprTitle.ZIndex = 8; sprTitle.Text = "Spread (0°-360°)"
+	sprTitle.BackgroundTransparency = 1; sprTitle.Active = false; sprTitle.ZIndex = 8; sprTitle.Text = "Spread (0°-360°)"
 	sprTitle.TextColor3 = Color3.fromRGB(255, 240, 200); sprTitle.Font = Enum.Font.GothamBold; sprTitle.TextSize = 11
 	sprTitle.TextXAlignment = Enum.TextXAlignment.Left; sprTitle.Parent = sprTrack
 
 	local sprVal = Instance.new("TextLabel")
 	sprVal.Size = UDim2.new(0.45, -10, 1, 0); sprVal.Position = UDim2.new(0.55, 0, 0, 0)
-	sprVal.BackgroundTransparency = 1; sprVal.ZIndex = 8; sprVal.Text = "360°"
+	sprVal.BackgroundTransparency = 1; sprVal.Active = false; sprVal.ZIndex = 8; sprVal.Text = "360°"
 	sprVal.TextColor3 = Color3.fromRGB(255, 245, 215); sprVal.Font = Enum.Font.GothamBold; sprVal.TextSize = 12
 	sprVal.TextXAlignment = Enum.TextXAlignment.Right; sprVal.Parent = sprTrack
 	state.ui.spreadVal = sprVal
-
-	local sprHit = Instance.new("TextButton")
-	sprHit.Size = UDim2.fromScale(1, 1); sprHit.BackgroundTransparency = 1; sprHit.Text = ""; sprHit.ZIndex = 9; sprHit.Parent = sprTrack
 
 	-- Reel 2 Tab
 	state.ui.chaseStatusLabel = mInfo(pReel, UDim2.fromOffset(BODY_W - 6, 36), UDim2.fromOffset(0, 0), "REEL 2 • Chase OFF", Color3.fromRGB(165, 220, 255), 10)
@@ -1229,37 +1235,61 @@ do
 		fn.refreshSpreadUI()
 	end
 
-	-- Drag Window, Fader Utama, & Fader Spread
-	local dragW, slideF, slideS, dStart, sPos = false, false, false, Vector2.zero, UDim2.new()
-	local function isBegin(inp: InputObject): boolean return inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch end
-	local function isMove(inp: InputObject): boolean return inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType.Touch end
-	local function updFaderX(px: number) applyRatio(state.activeParam, math.clamp((px - fTrack.AbsolutePosition.X) / math.max(1, fTrack.AbsoluteSize.X), 0, 1)) end
+	-- Drag Window & Semua Fader (pasang langsung di hdr, fTrack, sprTrack)
+	local dragW, slideF, slideS = false, false, false
+	local dStart, sPos = Vector2.zero, UDim2.new()
+	local function isPointerBegin(inp: InputObject): boolean
+		return inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch
+	end
+	local function isPointerMove(inp: InputObject): boolean
+		return inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType.Touch
+	end
+	local function updFaderX(px: number)
+		applyRatio(state.activeParam, math.clamp((px - fTrack.AbsolutePosition.X) / math.max(1, fTrack.AbsoluteSize.X), 0, 1))
+	end
 	local function updSpreadX(px: number)
 		local r = math.clamp((px - sprTrack.AbsolutePosition.X) / math.max(1, sprTrack.AbsoluteSize.X), 0, 1)
 		setSpreadDeg(r * SPREAD_MAX_DEG)
 	end
 
 	hdr.InputBegan:Connect(function(inp)
-		if not slideF and not slideS and isBegin(inp) then dragW, dStart, sPos = true, Vector2.new(inp.Position.X, inp.Position.Y), mf.Position end
+		if not slideF and not slideS and isPointerBegin(inp) then
+			dragW = true
+			dStart = Vector2.new(inp.Position.X, inp.Position.Y)
+			sPos = mf.Position
+		end
 	end)
-	fHit.InputBegan:Connect(function(inp)
-		if not dragW and not slideS and isBegin(inp) then slideF, pPref.ScrollingEnabled = true, false; updFaderX(inp.Position.X) end
+	fTrack.InputBegan:Connect(function(inp)
+		if not dragW and not slideS and isPointerBegin(inp) then
+			slideF = true
+			pPref.ScrollingEnabled = false
+			updFaderX(inp.Position.X)
+		end
 	end)
-	sprHit.InputBegan:Connect(function(inp)
-		if not dragW and not slideF and isBegin(inp) then slideS, pPref.ScrollingEnabled = true, false; updSpreadX(inp.Position.X) end
+	sprTrack.InputBegan:Connect(function(inp)
+		if not dragW and not slideF and isPointerBegin(inp) then
+			slideS = true
+			pPref.ScrollingEnabled = false
+			updSpreadX(inp.Position.X)
+		end
 	end)
 	UserInputService.InputChanged:Connect(function(inp)
-		if not isMove(inp) then return end
-		if slideF then updFaderX(inp.Position.X)
-		elseif slideS then updSpreadX(inp.Position.X)
+		if not isPointerMove(inp) then return end
+		if slideF then
+			updFaderX(inp.Position.X)
+		elseif slideS then
+			updSpreadX(inp.Position.X)
 		elseif dragW then
 			local d = Vector2.new(inp.Position.X, inp.Position.Y) - dStart
 			mf.Position = UDim2.new(sPos.X.Scale, sPos.X.Offset + d.X, sPos.Y.Scale, sPos.Y.Offset + d.Y)
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(inp)
-		if isBegin(inp) then
-			if slideF or slideS then slideF, slideS, pPref.ScrollingEnabled = false, false, true end
+		if isPointerBegin(inp) then
+			if slideF or slideS then
+				slideF, slideS = false, false
+				pPref.ScrollingEnabled = true
+			end
 			dragW = false
 		end
 	end)
