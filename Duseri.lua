@@ -1,5 +1,4 @@
---!strict
--- DMX Controller UI (380x400) - Mein + Preferensi + Reel 2 + Save Modal
+-- DMX Controller UI (380x400) - Main + Preferensi + Reel 2 + Save Modal
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -8,7 +7,16 @@ local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
-local parentGui = (gethui and gethui()) or player:WaitForChild("PlayerGui")
+local parentGui: Instance = player:WaitForChild("PlayerGui")
+do
+	local gh = (gethui :: any)
+	if type(gh) == "function" then
+		local ok, res = pcall(gh)
+		if ok and typeof(res) == "Instance" then
+			parentGui = res
+		end
+	end
+end
 
 local MAX_CHANNELS = 512
 local MIN_VALUE = 0
@@ -23,7 +31,6 @@ local DEFAULT_BASE_TILT_RATIO = 128 / 255
 
 -- Durasi rem pakem & transisi merata semua fixture (detik)
 local BRAKE_DURATION = 0.45
-local SHAPE_STOP_DURATION = BRAKE_DURATION
 local CUE_TRANSITION_DURATION = 1.5
 
 local CUE_SLOT_COUNT = 6
@@ -693,7 +700,8 @@ local chaseSlotBtns: { [number]: TextButton } = {}
 local standbySlotBtns: { [number]: TextButton } = {}
 local modeBtnMap: { [string]: TextButton } = {}
 
-local syncParamAndFader: () -> ()
+local syncParamAndFader: () -> () = function() end
+local refreshMainSlotsUI: () -> () = function() end
 
 local function setLiveStatus(msg: string)
 	state.lastActionLabel = msg
@@ -725,7 +733,6 @@ local function zeroChaseDimmersNow(univ: number, targets: { PatchedItem })
 	end
 end
 
--- Rem pakem dimmer dibagi rata ke seluruh tipe fixture yang punya channel Dimmer
 local function brakeDimmerPakem(univ: number, targets: { PatchedItem }, duration: number?)
 	cancelDimmerBrake()
 	state.dimmerBrakeToken += 1
@@ -765,9 +772,7 @@ local function brakeDimmerPakem(univ: number, targets: { PatchedItem }, duration
 			sendChannelValue(univ, ch, 0, true)
 		end
 		state.paramRatios.Dimmer = 0
-		if syncParamAndFader then
-			syncParamAndFader()
-		end
+		syncParamAndFader()
 	end)
 end
 
@@ -1379,9 +1384,7 @@ local function stopActiveCue(univ: number, snap: SceneSnapshotSlot?)
 	end
 
 	state.activeCueSlot = nil
-	if syncParamAndFader then
-		syncParamAndFader()
-	end
+	syncParamAndFader()
 end
 
 local function applySceneSnapshot(univ: number, snap: SceneSnapshotSlot, durationSec: number?)
@@ -1449,8 +1452,6 @@ local function applyChasePreset(preset: ChasePresetSlot, activateNow: boolean)
 
 	if activateNow then startDimmerChase(preset.pulseMode) end
 end
-
-local refreshMainSlotsUI: () -> ()
 
 local function syncSaveNameBoxes(text: string)
 	state.saveNameDraft = text
@@ -2506,7 +2507,9 @@ refreshMainSlotsUI = function()
 		mBtn.BackgroundColor3 = highlight and Color3.fromRGB(64, 118, 198) or Color3.fromRGB(34, 42, 56)
 	end
 
-	setLiveStatus(state.lastActionLabel)
+	if mainStatusLabel then
+		mainStatusLabel.Text = state.lastActionLabel
+	end
 end
 
 local function getActiveParamsForSelection(): { string }
