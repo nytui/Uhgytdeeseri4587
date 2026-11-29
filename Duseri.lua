@@ -1,11 +1,10 @@
 --!strict
--- DMX Controller UI (380x400) - Main (Cue/Strobo/Standby) + Preferensi (Save Name + Patch/Fader/Chase/Shape) + Reel 2
+-- DMX Controller UI (380x400) - Main + Preferensi + Reel 2 (Fixed Tab Visibility & Smooth Window Drag)
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 local UserInputService = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
@@ -257,7 +256,7 @@ type ChasePresetSlot = {
 
 type SceneSnapshotSlot = {
 	name: string,
-	kind: string, -- "CUE" | "STANDBY"
+	kind: string,
 	channelValues: { [number]: number },
 	shapeSnapshots: { [number]: FixtureShapeSlot },
 	chaseRunning: boolean,
@@ -297,7 +296,6 @@ local state = {
 	univBuffers = {} :: { [number]: buffer },
 	lastSendTime = {} :: { [string]: number },
 	lastSentVal = {} :: { [string]: number },
-	-- Chase state
 	chaseRunning = false,
 	chaseSession = 0,
 	chaseModeIdx = 1,
@@ -305,11 +303,9 @@ local state = {
 	chasePeakDimmer = 255,
 	chasePulseMode = false,
 	chaseThread = nil :: thread?,
-	-- Mini Brute burst state
 	bruteActive = false,
 	bruteSession = 0,
 	bruteSavedChannels = {} :: { [number]: number },
-	-- Shape Generator UI & Per-Fixture Slots
 	shapeTypeIdx = 1,
 	shapeSize = 40,
 	shapeSpeed = 1.00,
@@ -317,7 +313,6 @@ local state = {
 	shapeReverse = false,
 	shapeSlotsByUniv = {} :: { [number]: { [number]: FixtureShapeSlot } },
 	shapeAccum = 0,
-	-- Save / Arm & Named Slots
 	saveArmed = false,
 	saveNameDraft = "",
 	lastActionLabel = "Ready",
@@ -384,9 +379,9 @@ local function sendChannelValue(univ: number, channel: number, rawVal: number, b
 	end
 
 	if udpRemote then
-		local buf = buffer.create(3) --
-		buffer.writeu16(buf, 0, channel) --
-		buffer.writeu8(buf, 2, val) --
+		local buf = buffer.create(3)
+		buffer.writeu16(buf, 0, channel)
+		buffer.writeu8(buf, 2, val)
 		pcall(function()
 			udpRemote:FireServer(buf)
 		end)
@@ -1035,7 +1030,7 @@ local function captureSceneSnapshot(univ: number, kind: string, slotName: string
 			if key ~= "Group" and key ~= "Span" and type(offset) == "number" then
 				local ch = item.Address + offset
 				if ch >= 1 and ch <= MAX_CHANNELS then
-					chVals[ch] = buffer.readu8(buf, ch - 1) --
+					chVals[ch] = buffer.readu8(buf, ch - 1)
 				end
 			end
 		end
@@ -1298,13 +1293,13 @@ local function startMiniBrute()
 		local dimOff = item.Profile.Dimmer
 		if type(dimOff) == "number" then
 			local ch = item.Address + dimOff
-			state.bruteSavedChannels[ch] = buffer.readu8(buf, ch - 1) --
+			state.bruteSavedChannels[ch] = buffer.readu8(buf, ch - 1)
 			sendChannelValue(univ, ch, MAX_VALUE, true)
 		end
 		local wOff = item.Profile.White
 		if type(wOff) == "number" then
 			local ch = item.Address + wOff
-			state.bruteSavedChannels[ch] = buffer.readu8(buf, ch - 1) --
+			state.bruteSavedChannels[ch] = buffer.readu8(buf, ch - 1)
 			sendChannelValue(univ, ch, MAX_VALUE, true)
 		end
 	end
@@ -1345,7 +1340,7 @@ mainFrame.Size = UDim2.fromOffset(WIN_W, WIN_H)
 mainFrame.Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2)
 mainFrame.BackgroundColor3 = Color3.fromRGB(16, 19, 26)
 mainFrame.BorderSizePixel = 0
-mainFrame.Active = true
+mainFrame.Active = false
 mainFrame.ZIndex = 1
 mainFrame.Parent = screenGui
 Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 10)
@@ -1428,7 +1423,7 @@ tabBar.Size = UDim2.new(1, -16, 0, 28)
 tabBar.Position = UDim2.fromOffset(8, 40)
 tabBar.BackgroundColor3 = Color3.fromRGB(22, 26, 35)
 tabBar.BorderSizePixel = 0
-tabBar.Active = true
+tabBar.Active = false
 tabBar.ZIndex = 2
 tabBar.Parent = mainFrame
 Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 6)
@@ -1447,7 +1442,7 @@ local function makeTabBtn(text: string, idx: number): TextButton
 	btn.TextSize = 11
 	btn.BorderSizePixel = 0
 	btn.Active = true
-	btn.ZIndex = 3
+	btn.ZIndex = 4
 	btn.Parent = tabBar
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
 	return btn
@@ -1458,6 +1453,7 @@ local tabPrefBtn = makeTabBtn("Preferensi", 1)
 local tabReel2Btn = makeTabBtn("Reel 2", 2)
 
 local pagesViewport = Instance.new("Frame")
+pagesViewport.Name = "PagesViewport"
 pagesViewport.Size = UDim2.new(1, -16, 0, BODY_H)
 pagesViewport.Position = UDim2.fromOffset(8, 72)
 pagesViewport.BackgroundTransparency = 1
@@ -1466,37 +1462,35 @@ pagesViewport.ClipsDescendants = true
 pagesViewport.ZIndex = 2
 pagesViewport.Parent = mainFrame
 
-local pagesTrack = Instance.new("Frame")
-pagesTrack.Size = UDim2.new(TAB_COUNT, 0, 1, 0)
-pagesTrack.Position = UDim2.fromScale(0, 0)
-pagesTrack.BackgroundTransparency = 1
-pagesTrack.Active = false
-pagesTrack.ZIndex = 2
-pagesTrack.Parent = pagesViewport
-
 local pageMain = Instance.new("Frame")
-pageMain.Size = UDim2.new(1 / TAB_COUNT, 0, 1, 0)
-pageMain.Position = UDim2.fromScale(0, 0)
+pageMain.Name = "PageMain"
+pageMain.Size = UDim2.new(1, 0, 1, 0)
+pageMain.Position = UDim2.fromOffset(0, 0)
 pageMain.BackgroundTransparency = 1
 pageMain.Active = false
-pageMain.ZIndex = 2
-pageMain.Parent = pagesTrack
+pageMain.Visible = true
+pageMain.ZIndex = 3
+pageMain.Parent = pagesViewport
 
 local pagePref = Instance.new("Frame")
-pagePref.Size = UDim2.new(1 / TAB_COUNT, 0, 1, 0)
-pagePref.Position = UDim2.fromScale(1 / TAB_COUNT, 0)
+pagePref.Name = "PagePreferensi"
+pagePref.Size = UDim2.new(1, 0, 1, 0)
+pagePref.Position = UDim2.fromOffset(0, 0)
 pagePref.BackgroundTransparency = 1
 pagePref.Active = false
-pagePref.ZIndex = 2
-pagePref.Parent = pagesTrack
+pagePref.Visible = false
+pagePref.ZIndex = 3
+pagePref.Parent = pagesViewport
 
 local pageReel2 = Instance.new("Frame")
-pageReel2.Size = UDim2.new(1 / TAB_COUNT, 0, 1, 0)
-pageReel2.Position = UDim2.fromScale(2 / TAB_COUNT, 0)
+pageReel2.Name = "PageReel2"
+pageReel2.Size = UDim2.new(1, 0, 1, 0)
+pageReel2.Position = UDim2.fromOffset(0, 0)
 pageReel2.BackgroundTransparency = 1
 pageReel2.Active = false
-pageReel2.ZIndex = 2
-pageReel2.Parent = pagesTrack
+pageReel2.Visible = false
+pageReel2.ZIndex = 3
+pageReel2.Parent = pagesViewport
 
 local prefScrollFrame = Instance.new("ScrollingFrame")
 prefScrollFrame.Name = "PrefScroll"
@@ -1506,18 +1500,20 @@ prefScrollFrame.BackgroundTransparency = 1
 prefScrollFrame.BorderSizePixel = 0
 prefScrollFrame.ScrollBarThickness = 4
 prefScrollFrame.ScrollingEnabled = true
+prefScrollFrame.ClipsDescendants = true
 prefScrollFrame.Active = true
-prefScrollFrame.ZIndex = 2
-prefScrollFrame.CanvasSize = UDim2.fromOffset(0, 484)
+prefScrollFrame.ZIndex = 4
+prefScrollFrame.CanvasSize = UDim2.new(0, 0, 0, 460)
 prefScrollFrame.Parent = pagePref
 
 local prefContent = Instance.new("Frame")
 prefContent.Name = "PrefContent"
-prefContent.Size = UDim2.fromOffset(BODY_W - 6, 480)
+prefContent.Size = UDim2.new(1, -6, 0, 456)
 prefContent.Position = UDim2.fromOffset(0, 0)
 prefContent.BackgroundTransparency = 1
+prefContent.ClipsDescendants = false
 prefContent.Active = false
-prefContent.ZIndex = 2
+prefContent.ZIndex = 4
 prefContent.Parent = prefScrollFrame
 
 local reel2ScrollFrame = Instance.new("ScrollingFrame")
@@ -1528,9 +1524,10 @@ reel2ScrollFrame.BackgroundTransparency = 1
 reel2ScrollFrame.BorderSizePixel = 0
 reel2ScrollFrame.ScrollBarThickness = 4
 reel2ScrollFrame.ScrollingEnabled = true
+reel2ScrollFrame.ClipsDescendants = true
 reel2ScrollFrame.Active = true
-reel2ScrollFrame.ZIndex = 2
-reel2ScrollFrame.CanvasSize = UDim2.fromOffset(0, 326)
+reel2ScrollFrame.ZIndex = 4
+reel2ScrollFrame.CanvasSize = UDim2.new(0, 0, 0, 326)
 reel2ScrollFrame.Parent = pageReel2
 
 local function makeActionBtn(parent: Instance, size: UDim2, pos: UDim2, bg: Color3, txt: string, fg: Color3, fontSize: number): TextButton
@@ -1544,7 +1541,7 @@ local function makeActionBtn(parent: Instance, size: UDim2, pos: UDim2, bg: Colo
 	btn.TextSize = fontSize
 	btn.BorderSizePixel = 0
 	btn.Active = true
-	btn.ZIndex = 4
+	btn.ZIndex = 5
 	btn.Parent = parent
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
 	return btn
@@ -1556,7 +1553,7 @@ local function makeInfoBox(parent: Instance, size: UDim2, pos: UDim2, txt: strin
 	lbl.Position = pos
 	lbl.BackgroundColor3 = Color3.fromRGB(24, 29, 39)
 	lbl.Active = false
-	lbl.ZIndex = 3
+	lbl.ZIndex = 4
 	lbl.Text = txt
 	lbl.TextColor3 = fg
 	lbl.Font = Enum.Font.GothamBold
@@ -1568,13 +1565,13 @@ local function makeInfoBox(parent: Instance, size: UDim2, pos: UDim2, txt: strin
 end
 
 local currentPageIndex = 0
+local pageFrames = { pageMain, pagePref, pageReel2 }
 
 local function snapToPage(idx: number)
 	currentPageIndex = math.clamp(idx, 0, TAB_COUNT - 1)
-	local targetPos = UDim2.fromScale(-currentPageIndex, 0)
-	TweenService:Create(pagesTrack, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-		Position = targetPos,
-	}):Play()
+	for i, pf in ipairs(pageFrames) do
+		pf.Visible = ((i - 1) == currentPageIndex)
+	end
 
 	tabMainBtn.BackgroundColor3 = (currentPageIndex == 0) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
 	tabPrefBtn.BackgroundColor3 = (currentPageIndex == 1) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
@@ -1605,8 +1602,6 @@ end)
 --// Shared Drag/Slide State (Anti Bentrok Geser Window vs Fader vs ScrollingFrame)
 local draggingWindow = false
 local slidingFader = false
-local windowDragInput: InputObject? = nil
-local faderSlideInput: InputObject? = nil
 local dragStart = Vector2.zero
 local startPos = UDim2.new()
 
@@ -1617,16 +1612,8 @@ do
 		end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			draggingWindow = true
-			windowDragInput = input
 			dragStart = Vector2.new(input.Position.X, input.Position.Y)
 			startPos = mainFrame.Position
-		end
-	end)
-
-	header.InputEnded:Connect(function(input)
-		if input == windowDragInput then
-			draggingWindow = false
-			windowDragInput = nil
 		end
 	end)
 end
@@ -1637,7 +1624,7 @@ mainStatusLabel.Size = UDim2.new(1, -2, 0, 22)
 mainStatusLabel.Position = UDim2.fromOffset(0, 0)
 mainStatusLabel.BackgroundColor3 = Color3.fromRGB(22, 27, 37)
 mainStatusLabel.Active = false
-mainStatusLabel.ZIndex = 3
+mainStatusLabel.ZIndex = 4
 mainStatusLabel.Text = "Ready • Tap C1-C6 / CS1-CS5 / SBY1-SBY4"
 mainStatusLabel.TextColor3 = Color3.fromRGB(160, 220, 255)
 mainStatusLabel.Font = Enum.Font.GothamMedium
@@ -1651,11 +1638,12 @@ local mainStatusPad = Instance.new("UIPadding", mainStatusLabel)
 mainStatusPad.PaddingLeft = UDim.new(0, 8)
 mainStatusPad.PaddingRight = UDim.new(0, 8)
 
--- Cue Section (y = 26..104): C1..C6 (2 rows x 3 cols)
 local cueTitleLbl = Instance.new("TextLabel")
-cueTitleLbl.Size = UDim2.fromOffset(180, 16)
+cueTitleLbl.Size = UDim2.fromOffset(220, 16)
 cueTitleLbl.Position = UDim2.fromOffset(0, 26)
 cueTitleLbl.BackgroundTransparency = 1
+cueTitleLbl.Active = false
+cueTitleLbl.ZIndex = 4
 cueTitleLbl.Text = "CUE (Warna • Shape • Effect)"
 cueTitleLbl.TextColor3 = Color3.fromRGB(220, 232, 250)
 cueTitleLbl.Font = Enum.Font.GothamBold
@@ -1675,11 +1663,12 @@ for i = 1, CUE_SLOT_COUNT do
 	cueSlotBtns[i] = btn
 end
 
--- Strobo / Chase Section (y = 111..232): Patterns + CS1..CS5
 local strobeTitleLbl = Instance.new("TextLabel")
-strobeTitleLbl.Size = UDim2.fromOffset(220, 16)
+strobeTitleLbl.Size = UDim2.fromOffset(240, 16)
 strobeTitleLbl.Position = UDim2.fromOffset(0, 111)
 strobeTitleLbl.BackgroundTransparency = 1
+strobeTitleLbl.Active = false
+strobeTitleLbl.ZIndex = 4
 strobeTitleLbl.Text = "STROBO / CHASE (Pola & Slot CS1-CS5)"
 strobeTitleLbl.TextColor3 = Color3.fromRGB(255, 215, 130)
 strobeTitleLbl.Font = Enum.Font.GothamBold
@@ -1729,11 +1718,12 @@ for i = 1, CHASE_SLOT_COUNT do
 	chaseSlotBtns[i] = btn
 end
 
--- Standby Section (y = 223..325): SBY 1..SBY 4 + HOLD + HOLD+ + MINI BRUTE
 local sbyTitleLbl = Instance.new("TextLabel")
-sbyTitleLbl.Size = UDim2.fromOffset(220, 16)
+sbyTitleLbl.Size = UDim2.fromOffset(240, 16)
 sbyTitleLbl.Position = UDim2.fromOffset(0, 223)
 sbyTitleLbl.BackgroundTransparency = 1
+sbyTitleLbl.Active = false
+sbyTitleLbl.ZIndex = 4
 sbyTitleLbl.Text = "STANDBY (SBY 1-4 • HOLD • BRUTE)"
 sbyTitleLbl.TextColor3 = Color3.fromRGB(150, 255, 195)
 sbyTitleLbl.Font = Enum.Font.GothamBold
@@ -1796,7 +1786,7 @@ patchSummaryLabel.Size = UDim2.new(1, 0, 0, 18)
 patchSummaryLabel.Position = UDim2.fromOffset(0, 27)
 patchSummaryLabel.BackgroundTransparency = 1
 patchSummaryLabel.Active = false
-patchSummaryLabel.ZIndex = 3
+patchSummaryLabel.ZIndex = 4
 patchSummaryLabel.Text = "Auto Addr: U1 Ch 1-16 (Span 16 x1)"
 patchSummaryLabel.TextColor3 = Color3.fromRGB(165, 210, 255)
 patchSummaryLabel.Font = Enum.Font.GothamMedium
@@ -1813,7 +1803,7 @@ gridFrame.BorderSizePixel = 0
 gridFrame.ScrollBarThickness = 3
 gridFrame.ScrollingEnabled = true
 gridFrame.Active = true
-gridFrame.ZIndex = 3
+gridFrame.ZIndex = 4
 gridFrame.CanvasSize = UDim2.fromOffset(0, 0)
 gridFrame.Parent = prefContent
 Instance.new("UICorner", gridFrame).CornerRadius = UDim.new(0, 6)
@@ -1847,7 +1837,7 @@ faderTrack.Position = UDim2.fromOffset(0, 188)
 faderTrack.BackgroundColor3 = Color3.fromRGB(25, 30, 41)
 faderTrack.BorderSizePixel = 0
 faderTrack.Active = false
-faderTrack.ZIndex = 3
+faderTrack.ZIndex = 4
 faderTrack.Parent = prefContent
 Instance.new("UICorner", faderTrack).CornerRadius = UDim.new(0, 6)
 
@@ -1856,7 +1846,7 @@ faderFill.Size = UDim2.new(0, 0, 1, 0)
 faderFill.BackgroundColor3 = Color3.fromRGB(58, 125, 220)
 faderFill.BorderSizePixel = 0
 faderFill.Active = false
-faderFill.ZIndex = 3
+faderFill.ZIndex = 5
 faderFill.Parent = faderTrack
 Instance.new("UICorner", faderFill).CornerRadius = UDim.new(0, 6)
 
@@ -1865,7 +1855,7 @@ faderValueLabel.Size = UDim2.new(1, -12, 1, 0)
 faderValueLabel.Position = UDim2.fromOffset(6, 0)
 faderValueLabel.BackgroundTransparency = 1
 faderValueLabel.Active = false
-faderValueLabel.ZIndex = 4
+faderValueLabel.ZIndex = 6
 faderValueLabel.Text = "0 (0%)"
 faderValueLabel.TextColor3 = Color3.fromRGB(245, 248, 255)
 faderValueLabel.Font = Enum.Font.GothamBold
@@ -1879,7 +1869,7 @@ faderHitBtn.Position = UDim2.fromOffset(0, 0)
 faderHitBtn.BackgroundTransparency = 1
 faderHitBtn.Text = ""
 faderHitBtn.Active = true
-faderHitBtn.ZIndex = 5
+faderHitBtn.ZIndex = 7
 faderHitBtn.Parent = faderTrack
 
 -- Menu Save & Nama Channel Save (y = 232)
@@ -1899,7 +1889,7 @@ saveNameBox.Font = Enum.Font.GothamMedium
 saveNameBox.TextSize = 10
 saveNameBox.TextXAlignment = Enum.TextXAlignment.Left
 saveNameBox.Active = true
-saveNameBox.ZIndex = 4
+saveNameBox.ZIndex = 5
 saveNameBox.Parent = prefContent
 Instance.new("UICorner", saveNameBox).CornerRadius = UDim.new(0, 5)
 local nameBoxPad = Instance.new("UIPadding", saveNameBox)
@@ -1929,7 +1919,7 @@ saveCancelBtn.MouseButton1Click:Connect(function()
 	setSaveArmed(false)
 end)
 
--- Aksi Cepat (y = 268): Zero | Full | Odd | Even | All
+-- Aksi Cepat (y = 268)
 local zeroBtn = makeActionBtn(prefContent, UDim2.fromOffset(68, 30), UDim2.fromOffset(0, 268), Color3.fromRGB(48, 34, 38), "Zero", Color3.fromRGB(255, 165, 175), 10)
 local fullBtn = makeActionBtn(prefContent, UDim2.fromOffset(68, 30), UDim2.fromOffset(72, 268), Color3.fromRGB(32, 54, 46), "Full", Color3.fromRGB(150, 255, 195), 10)
 local oddBtn = makeActionBtn(prefContent, UDim2.fromOffset(70, 30), UDim2.fromOffset(144, 268), Color3.fromRGB(36, 56, 78), "Odd", Color3.fromRGB(150, 220, 255), 10)
@@ -1966,11 +1956,11 @@ local prefBlackoutBtn = makeActionBtn(prefContent, UDim2.fromOffset(176, 32), UD
 
 --// PAGE 2: REEL 2 (Full Scrollable Content)
 chaseStatusLabel = Instance.new("TextLabel")
-chaseStatusLabel.Size = UDim2.fromOffset(BODY_W - 6, 36)
+chaseStatusLabel.Size = UDim2.new(1, -6, 0, 36)
 chaseStatusLabel.Position = UDim2.fromOffset(0, 0)
 chaseStatusLabel.BackgroundColor3 = Color3.fromRGB(22, 27, 36)
 chaseStatusLabel.Active = false
-chaseStatusLabel.ZIndex = 3
+chaseStatusLabel.ZIndex = 4
 chaseStatusLabel.Text = "Chase OFF • Target: 0 device • Dim: -"
 chaseStatusLabel.TextColor3 = Color3.fromRGB(165, 220, 255)
 chaseStatusLabel.Font = Enum.Font.GothamMedium
@@ -1990,11 +1980,11 @@ local masterFullBtn = makeActionBtn(reel2ScrollFrame, UDim2.fromOffset(118, 28),
 local clearAllBtn = makeActionBtn(reel2ScrollFrame, UDim2.fromOffset(116, 28), UDim2.fromOffset(242, 42), Color3.fromRGB(76, 28, 36), "CLEAR PATCH", Color3.fromRGB(255, 180, 185), 10)
 
 local patchDetailBox = Instance.new("TextLabel")
-patchDetailBox.Size = UDim2.fromOffset(BODY_W - 6, 248)
+patchDetailBox.Size = UDim2.new(1, -6, 0, 248)
 patchDetailBox.Position = UDim2.fromOffset(0, 76)
 patchDetailBox.BackgroundColor3 = Color3.fromRGB(20, 24, 33)
 patchDetailBox.Active = false
-patchDetailBox.ZIndex = 3
+patchDetailBox.ZIndex = 4
 patchDetailBox.Text = "Belum ada fixture di-patch."
 patchDetailBox.TextColor3 = Color3.fromRGB(190, 205, 228)
 patchDetailBox.Font = Enum.Font.Code
@@ -2014,8 +2004,8 @@ detailPad.PaddingBottom = UDim.new(0, 8)
 
 local function syncReel2Canvas(lineCount: number)
 	local boxH = math.max(248, 28 + lineCount * 16)
-	patchDetailBox.Size = UDim2.fromOffset(BODY_W - 6, boxH)
-	reel2ScrollFrame.CanvasSize = UDim2.fromOffset(0, 76 + boxH + 8)
+	patchDetailBox.Size = UDim2.new(1, -6, 0, boxH)
+	reel2ScrollFrame.CanvasSize = UDim2.new(0, 0, 0, 76 + boxH + 8)
 end
 
 refreshMainSlotsUI = function()
@@ -2386,17 +2376,16 @@ do
 			return
 		end
 		slidingFader = true
-		faderSlideInput = input
-		prefScrollFrame.ScrollingEnabled = false --
+		prefScrollFrame.ScrollingEnabled = false
 		updateFromX(input.Position.X)
 	end
 
-	local function endFaderSlide()
+	local function endAllDrags()
 		if slidingFader then
 			slidingFader = false
-			faderSlideInput = nil
-			prefScrollFrame.ScrollingEnabled = true --
+			prefScrollFrame.ScrollingEnabled = true
 		end
+		draggingWindow = false
 	end
 
 	faderHitBtn.InputBegan:Connect(function(input)
@@ -2405,29 +2394,17 @@ do
 		end
 	end)
 
-	faderHitBtn.InputEnded:Connect(function(input)
-		if input == faderSlideInput then
-			endFaderSlide()
-		end
-	end)
-
 	UserInputService.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			if input == faderSlideInput or slidingFader then
-				endFaderSlide()
-			end
-			if input == windowDragInput or draggingWindow then
-				draggingWindow = false
-				windowDragInput = nil
-			end
+			endAllDrags()
 		end
 	end)
 
 	UserInputService.InputChanged:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			if slidingFader and (not faderSlideInput or input == faderSlideInput) then
+			if slidingFader then
 				updateFromX(input.Position.X)
-			elseif draggingWindow and (not windowDragInput or input == windowDragInput) then
+			elseif draggingWindow then
 				local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
 				mainFrame.Position = UDim2.new(
 					startPos.X.Scale,
@@ -2520,7 +2497,6 @@ selectAllBtn.MouseButton1Click:Connect(function()
 	refreshGridAndLabels()
 end)
 
--- Chase Controls in Preferensi
 chaseToggleBtn.MouseButton1Click:Connect(function()
 	if state.chaseRunning then
 		stopDimmerChase(true)
@@ -2547,7 +2523,6 @@ chaseFastBtn.MouseButton1Click:Connect(function()
 	refreshChaseUI()
 end)
 
--- Shape Controls: Pasang / Timpa / OFF Per Target Pilihan
 shapeToggleBtn.MouseButton1Click:Connect(function()
 	applyOrToggleTargetsShape(false, true)
 	refreshGridAndLabels()
