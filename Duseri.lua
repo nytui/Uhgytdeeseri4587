@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Register-sayfe chunked build
+-- DMX Controller UI (380x400) - Spread Fader di Bawah Bagian Shape
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -26,6 +26,7 @@ local MAX_PACKETS_PER_FRAME = 45
 local MAX_PATCH_COUNT = 32
 local PAN_MAX_DEG = 540
 local TILT_MAX_DEG = 270
+local SPREAD_MAX_DEG = 360
 local DEFAULT_BASE_PAN_RATIO = 170 / 255
 local DEFAULT_BASE_TILT_RATIO = 128 / 255
 local BRAKE_DURATION = 0.45
@@ -134,13 +135,10 @@ local state = {
 	chasePulseMode = false,
 	chaseThread = nil :: thread?,
 	dimmerBrakeToken = 0,
-	bruteActive = false,
-	bruteSession = 0,
-	bruteSavedChannels = {} :: { [number]: number },
 	shapeTypeIdx = 1,
 	shapeSize = 40,
 	shapeSpeed = 1.00,
-	shapeSpread = 45,
+	shapeSpread = 360,
 	shapeReverse = false,
 	shapeSlotsByUniv = {} :: { [number]: { [number]: any } },
 	shapeAccum = 0,
@@ -148,9 +146,7 @@ local state = {
 		active = false, univ = 1, elapsed = 0, duration = CUE_TRANSITION_DURATION,
 		startVals = {}, targetVals = {}, pendingSnap = nil,
 	},
-	saveModalOpen = false,
 	saveOptionIdx = 1,
-	saveNameDraft = "",
 	lastActionLabel = "Ready",
 	activeCueSlot = nil :: number?,
 	activeChaseSlot = nil :: number?,
@@ -163,7 +159,6 @@ local state = {
 	ui = {} :: { [string]: any },
 }
 
--- Shared helper registry (menghindari >200 local registers per scope)
 local fn = {} :: { [string]: (...any) -> any }
 
 do
@@ -216,9 +211,7 @@ do
 	state.remote, state.remoteSrc = findUdpDmxRemote()
 	task.spawn(function()
 		local vehicles = Workspace:FindFirstChild("Vehicles")
-		if not state.remote then
-			state.remote, state.remoteSrc = findUdpDmxRemote()
-		end
+		if not state.remote then state.remote, state.remoteSrc = findUdpDmxRemote() end
 		if vehicles then
 			vehicles.ChildAdded:Connect(function()
 				task.wait(0.15)
@@ -248,9 +241,7 @@ do
 		local prof = fn.getProfile(devType)
 		local out = {}
 		for key, val in pairs(prof) do
-			if key ~= "Group" and key ~= "Span" and type(val) == "number" then
-				table.insert(out, key)
-			end
+			if key ~= "Group" and key ~= "Span" and type(val) == "number" then table.insert(out, key) end
 		end
 		table.sort(out, function(a, b) return prof[a] < prof[b] end)
 		return out
@@ -270,9 +261,7 @@ do
 		local off = item.Profile[paramKey]
 		if type(off) == "number" then
 			local ch = item.Address + off
-			if ch >= 1 and ch <= MAX_CHANNELS then
-				return buffer.readu8(state.univBuffers[univ], ch - 1) / MAX_VALUE
-			end
+			if ch >= 1 and ch <= MAX_CHANNELS then return buffer.readu8(state.univBuffers[univ], ch - 1) / MAX_VALUE end
 		end
 		return fallbackRatio
 	end
@@ -280,9 +269,7 @@ end
 
 do
 	local function fireDmxPacket(channel: number, val: number)
-		if not state.remote then
-			state.remote, state.remoteSrc = fn.findUdpDmxRemote()
-		end
+		if not state.remote then state.remote, state.remoteSrc = fn.findUdpDmxRemote() end
 		if state.remote then
 			local buf = buffer.create(3)
 			buffer.writeu16(buf, 0, channel)
@@ -297,8 +284,7 @@ do
 	end
 
 	fn.flushDmxQueue = function(maxCount: number)
-		local sent = 0
-		local total = #state.txQueueOrder
+		local sent, total = 0, #state.txQueueOrder
 		while state.txCursor <= total and sent < maxCount do
 			local key = state.txQueueOrder[state.txCursor]
 			state.txCursor += 1
@@ -325,15 +311,9 @@ do
 
 		local key = tostring(univ) .. ":" .. tostring(channel)
 		local now = os.clock()
-		if bypassThrottle then
-			enqueueDmxPacket(key, channel, val)
-			return
-		end
+		if bypassThrottle then enqueueDmxPacket(key, channel, val); return end
 		if state.lastSentVal[key] == val then return end
-		if (now - (state.lastSendTime[key] or 0)) < SEND_THROTTLE then
-			enqueueDmxPacket(key, channel, val)
-			return
-		end
+		if (now - (state.lastSendTime[key] or 0)) < SEND_THROTTLE then enqueueDmxPacket(key, channel, val); return end
 		state.lastSendTime[key] = now
 		state.lastSentVal[key] = val
 		state.txQueueData[key] = nil
@@ -356,8 +336,7 @@ do
 	end
 
 	fn.applyCurrentRatiosToItem = function(univ: number, item: any, bypassThrottle: boolean?)
-		local prof = item.Profile
-		for key, offset in pairs(prof) do
+		for key, offset in pairs(item.Profile) do
 			if key ~= "Group" and key ~= "Span" and type(offset) == "number" then
 				local ch = item.Address + offset
 				if ch >= 1 and ch <= MAX_CHANNELS then
@@ -373,10 +352,7 @@ do
 		local targets = {}
 		local explicitSelected = false
 		for idx, isSel in pairs(state.selectedIndices) do
-			if isSel and list[idx] then
-				explicitSelected = true
-				table.insert(targets, list[idx])
-			end
+			if isSel and list[idx] then explicitSelected = true; table.insert(targets, list[idx]) end
 		end
 		if not explicitSelected then
 			for _, item in ipairs(list) do table.insert(targets, item) end
@@ -389,18 +365,13 @@ do
 		if total == 0 then return "Target: 0 device • Dim: -" end
 		local typeOrder, typeCounts, dimChList = {}, {}, {}
 		for _, item in ipairs(targets) do
-			if not typeCounts[item.Type] then
-				typeCounts[item.Type] = 0
-				table.insert(typeOrder, item.Type)
-			end
+			if not typeCounts[item.Type] then typeCounts[item.Type] = 0; table.insert(typeOrder, item.Type) end
 			typeCounts[item.Type] += 1
 			local dimCh = fn.getDimmerChannel(item)
 			table.insert(dimChList, dimCh and ("#" .. tostring(item.Index) .. ":Ch" .. tostring(dimCh)) or ("#" .. tostring(item.Index) .. ":NoDim"))
 		end
 		local devParts = {}
-		for _, devName in ipairs(typeOrder) do
-			table.insert(devParts, tostring(typeCounts[devName]) .. "x " .. fn.getShortTag(devName))
-		end
+		for _, devName in ipairs(typeOrder) do table.insert(devParts, tostring(typeCounts[devName]) .. "x " .. fn.getShortTag(devName)) end
 		return string.format("%s(%d): %s | Dim [%s]", explicitSelected and "Sel" or "All", total, table.concat(devParts, "+"), table.concat(dimChList, ","))
 	end
 end
@@ -410,15 +381,9 @@ do
 		state.lastActionLabel = msg
 		if state.ui.mainStatusLabel then state.ui.mainStatusLabel.Text = msg end
 	end
-	fn.cancelCueTransition = function()
-		state.cueTransition.active = false
-		state.cueTransition.pendingSnap = nil
-	end
+	fn.cancelCueTransition = function() state.cueTransition.active = false; state.cueTransition.pendingSnap = nil end
 	fn.cancelDimmerBrake = function() state.dimmerBrakeToken += 1 end
-	fn.bumpChaseSession = function(): number
-		state.chaseSession += 1
-		return state.chaseSession
-	end
+	fn.bumpChaseSession = function(): number state.chaseSession += 1; return state.chaseSession end
 
 	fn.brakeDimmerPakem = function(univ: number, targets: { any }, duration: number?)
 		fn.cancelDimmerBrake()
@@ -551,8 +516,7 @@ do
 				elseif state.ui.chaseStatusLabel then
 					state.ui.chaseStatusLabel.Text = "Chase: Tidak ada Dimmer di target"
 				end
-				local elapsed = 0
-				local targetDelay = math.max(0.02, state.chaseStepDelay)
+				local elapsed, targetDelay = 0, math.max(0.02, state.chaseStepDelay)
 				while elapsed < targetDelay do
 					if not state.chaseRunning or (state.chaseSession ~= mySession) then return end
 					local dt = math.min(0.02, targetDelay - elapsed)
@@ -563,6 +527,7 @@ do
 	end
 end
 
+-- Shape Engine with Pearl 1024-style spread distribution across target fixtures
 do
 	local function evalShape(shapeName: string, theta: number, sizeVal: number): (number, number)
 		local amp = (sizeVal * 0.5) / MAX_VALUE
@@ -589,15 +554,51 @@ do
 		if type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number" then write16(univ, item, "Tilt", "TiltFine", bTilt, bypass, false) end
 	end
 
+	local function getSpreadOffsetRad(univ: number, item: any, slot: any): number
+		local slots = state.shapeSlotsByUniv[univ] or {}
+		local activeOrder: { number } = {}
+		for _, fItem in ipairs(state.patchedByUniv[univ] or {}) do
+			local fSlot = slots[fItem.Index]
+			if fSlot and fSlot.running and fSlot.shapeName == slot.shapeName then
+				table.insert(activeOrder, fItem.Index)
+			end
+		end
+
+		local count = #activeOrder
+		if count <= 1 then return 0 end
+
+		local posIdx = 0
+		for i, fIdx in ipairs(activeOrder) do
+			if fIdx == item.Index then posIdx = i - 1; break end
+		end
+
+		local totalSpreadRad = math.rad(math.clamp(slot.spread, 0, SPREAD_MAX_DEG))
+		local stepRad = totalSpreadRad / count
+		local dir = slot.reverse and -1 or 1
+		return posIdx * stepRad * dir
+	end
+
 	fn.writeSlotFrame = function(univ: number, item: any, slot: any, scale: number, bypass: boolean?, skipFine: boolean?)
 		local hasPan = type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number"
 		local hasTilt = type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number"
 		if not (hasPan or hasTilt) then return end
-		local dir = slot.reverse and -1 or 1
-		local theta = slot.phase + ((item.Index - 1) * math.rad(slot.spread) * dir)
+
+		local theta = slot.phase + getSpreadOffsetRad(univ, item, slot)
 		local dPan, dTilt = evalShape(slot.shapeName, theta, slot.size * math.clamp(scale, 0, 1))
 		if hasPan then write16(univ, item, "Pan", "PanFine", slot.basePan + dPan, bypass, skipFine) end
 		if hasTilt then write16(univ, item, "Tilt", "TiltFine", slot.baseTilt + dTilt, bypass, skipFine) end
+	end
+
+	fn.refreshSpreadUI = function()
+		local sp = math.clamp(math.floor(state.shapeSpread + 0.5), 0, SPREAD_MAX_DEG)
+		state.shapeSpread = sp
+		if state.ui.shapeSpreadLabel then state.ui.shapeSpreadLabel.Text = "Spr:" .. tostring(sp) .. "°" end
+		if state.ui.spreadFill then
+			state.ui.spreadFill.Size = UDim2.new(sp / SPREAD_MAX_DEG, 0, 1, 0)
+		end
+		if state.ui.spreadVal then
+			state.ui.spreadVal.Text = tostring(sp) .. "°"
+		end
 	end
 
 	fn.refreshShapeUI = function()
@@ -621,7 +622,7 @@ do
 		end
 		if state.ui.shapeSizeLabel then state.ui.shapeSizeLabel.Text = "Size:" .. tostring(state.shapeSize) end
 		if state.ui.shapeSpeedLabel then state.ui.shapeSpeedLabel.Text = string.format("%.2fx", state.shapeSpeed) end
-		if state.ui.shapeSpreadLabel then state.ui.shapeSpreadLabel.Text = "Spr:" .. tostring(state.shapeSpread) .. "°" end
+		fn.refreshSpreadUI()
 	end
 
 	fn.stopAllShapesInUniverse = function(univ: number, restoreOnStop: boolean?, immediateCut: boolean?)
@@ -648,8 +649,7 @@ do
 		local slots = state.shapeSlotsByUniv[univ]
 		local targets = fn.getTargetFixtures()
 		local wantRestore = (restoreOnStop ~= false)
-		local activeRun, activeStop = true, false
-		if #targets == 0 then activeRun = false end
+		local activeRun, activeStop = (#targets > 0), false
 		for _, item in ipairs(targets) do
 			local s = slots[item.Index]
 			if not (s and s.running and not s.stopping) then activeRun = false end
@@ -677,9 +677,12 @@ do
 				baseTilt = (prev and prev.running) and prev.baseTilt or aTilt,
 			}
 			slots[item.Index] = slot
-			fn.writeSlotFrame(univ, item, slot, 1, false, false)
 		end
-		fn.setLiveStatus("Shape ON • " .. sName)
+		for _, item in ipairs(targets) do
+			local slot = slots[item.Index]
+			if slot and slot.running then fn.writeSlotFrame(univ, item, slot, 1, false, false) end
+		end
+		fn.setLiveStatus("Shape ON • " .. sName .. " (Spr " .. tostring(state.shapeSpread) .. "°)")
 		fn.refreshShapeUI()
 	end
 end
@@ -692,12 +695,13 @@ do
 		state.shapeSlotsByUniv[univ] = {}
 		local list = state.patchedByUniv[univ] or {}
 		for idx, sSnap in pairs(snap.shapeSnapshots) do
-			local copySlot = {
+			state.shapeSlotsByUniv[univ][idx] = {
 				running = sSnap.running, stopping = false, stopElapsed = 0, stopDuration = BRAKE_DURATION, restoreOnStop = true,
 				shapeName = sSnap.shapeName, reverse = sSnap.reverse, size = sSnap.size, speed = sSnap.speed,
 				spread = sSnap.spread, phase = 0, basePan = sSnap.basePan, baseTilt = sSnap.baseTilt,
 			}
-			state.shapeSlotsByUniv[univ][idx] = copySlot
+		end
+		for idx, copySlot in pairs(state.shapeSlotsByUniv[univ]) do
 			if copySlot.running and list[idx] then fn.writeSlotFrame(univ, list[idx], copySlot, 1, false, false) end
 		end
 		state.chaseModeIdx = snap.chaseModeIdx or state.chaseModeIdx
@@ -764,10 +768,7 @@ do
 	fn.applySceneSnapshot = function(univ: number, snap: any, durSec: number?)
 		fn.ensureUniverse(univ)
 		local dur = durSec or CUE_TRANSITION_DURATION
-		if dur <= 0 then
-			fn.cancelCueTransition(); fn.stopAllShapesInUniverse(univ, false, true); finalizeCue(univ, snap)
-			return
-		end
+		if dur <= 0 then fn.cancelCueTransition(); fn.stopAllShapesInUniverse(univ, false, true); finalizeCue(univ, snap); return end
 		fn.stopAllShapesInUniverse(univ, false, true)
 		local buf = state.univBuffers[univ]
 		local sVals, tVals = {}, {}
@@ -801,7 +802,7 @@ do
 	end
 end
 
--- Build UI + Controllers in separate chunk
+-- Build UI + Controllers
 do
 	local WIN_W, WIN_H = 380, 400
 	local BODY_W, BODY_H = WIN_W - 16, WIN_H - 74
@@ -809,17 +810,12 @@ do
 	if existing then existing:Destroy() end
 
 	local sg = Instance.new("ScreenGui")
-	sg.Name = "DMXController380x400"
-	sg.ResetOnSpawn = false
-	sg.DisplayOrder = 50
-	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	sg.Parent = parentGui
+	sg.Name = "DMXController380x400"; sg.ResetOnSpawn = false; sg.DisplayOrder = 50
+	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; sg.Parent = parentGui
 
 	local mf = Instance.new("Frame")
-	mf.Size = UDim2.fromOffset(WIN_W, WIN_H)
-	mf.Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2)
-	mf.BackgroundColor3 = Color3.fromRGB(16, 19, 26)
-	mf.BorderSizePixel = 0; mf.Active = true; mf.ZIndex = 1; mf.Parent = sg
+	mf.Size = UDim2.fromOffset(WIN_W, WIN_H); mf.Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2)
+	mf.BackgroundColor3 = Color3.fromRGB(16, 19, 26); mf.BorderSizePixel = 0; mf.Active = true; mf.ZIndex = 1; mf.Parent = sg
 	Instance.new("UICorner", mf).CornerRadius = UDim.new(0, 10)
 	local mStroke = Instance.new("UIStroke", mf); mStroke.Color = Color3.fromRGB(45, 55, 75); mStroke.Thickness = 1
 
@@ -876,11 +872,10 @@ do
 	local pMain = Instance.new("Frame"); pMain.Size = UDim2.fromScale(1, 1); pMain.BackgroundTransparency = 1; pMain.Visible = true; pMain.ZIndex = 4; pMain.Parent = vp
 	local pPref = Instance.new("ScrollingFrame")
 	pPref.Size = UDim2.fromScale(1, 1); pPref.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pPref.BorderSizePixel = 0
-	pPref.ScrollBarThickness = 4; pPref.ScrollingEnabled = true; pPref.Visible = false; pPref.ZIndex = 5; pPref.CanvasSize = UDim2.fromOffset(0, 456); pPref.Parent = vp
+	pPref.ScrollBarThickness = 4; pPref.ScrollingEnabled = true; pPref.Visible = false; pPref.ZIndex = 5; pPref.CanvasSize = UDim2.fromOffset(0, 494); pPref.Parent = vp
 	local pReel = Instance.new("ScrollingFrame")
 	pReel.Size = UDim2.fromScale(1, 1); pReel.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pReel.BorderSizePixel = 0
 	pReel.ScrollBarThickness = 4; pReel.ScrollingEnabled = true; pReel.Visible = false; pReel.ZIndex = 5; pReel.CanvasSize = UDim2.fromOffset(0, 326); pReel.Parent = vp
-	state.ui.pPref = pPref
 
 	local function snapPage(idx: number)
 		pMain.Visible = (idx == 0); pPref.Visible = (idx == 1); pReel.Visible = (idx == 2)
@@ -1033,7 +1028,8 @@ do
 	end)
 	cSav.MouseButton1Click:Connect(function()
 		local opt = SAVE_TARGET_OPTIONS[state.saveOptionIdx]
-		local lbl = (#string.gsub(nBox.Text, "^%s*(.-)%s*$", "%1") > 0) and string.sub(string.gsub(nBox.Text, "^%s*(.-)%s*$", "%1"), 1, 14) or opt.fallback
+		local trimmed = string.gsub(nBox.Text, "^%s*(.-)%s*$", "%1")
+		local lbl = (#trimmed > 0) and string.sub(trimmed, 1, 14) or opt.fallback
 		local u = state.universe
 		if opt.kind == "CUE" then
 			local chVals = {}
@@ -1069,6 +1065,7 @@ do
 	local chSpdL = mInfo(pPref, UDim2.fromOffset(124, 32), UDim2.fromOffset(186, 304), "0.12s (8.3Hz)", Color3.fromRGB(135, 220, 255), 10)
 	local chFastB = mBtn(pPref, UDim2.fromOffset(30, 32), UDim2.fromOffset(314, 304), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
 
+	-- Bagian Shape
 	state.ui.shapeToggleBtn = mBtn(pPref, UDim2.fromOffset(82, 32), UDim2.fromOffset(0, 342), Color3.fromRGB(52, 84, 148), "OFF • SHAPE", Color3.fromRGB(255, 255, 255), 10)
 	state.ui.shapeTypeBtn = mBtn(pPref, UDim2.fromOffset(132, 32), UDim2.fromOffset(86, 342), Color3.fromRGB(34, 44, 62), "Circle", Color3.fromRGB(165, 225, 255), 10)
 	state.ui.shapeDirBtn = mBtn(pPref, UDim2.fromOffset(126, 32), UDim2.fromOffset(222, 342), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
@@ -1082,9 +1079,40 @@ do
 	local spPls = mBtn(pPref, UDim2.fromOffset(26, 32), UDim2.fromOffset(324, 380), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
 
 	local srMin = mBtn(pPref, UDim2.fromOffset(26, 32), UDim2.fromOffset(0, 418), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
-	state.ui.shapeSpreadLabel = mInfo(pPref, UDim2.fromOffset(116, 32), UDim2.fromOffset(28, 418), "Spr:45°", Color3.fromRGB(255, 215, 130), 10)
+	state.ui.shapeSpreadLabel = mInfo(pPref, UDim2.fromOffset(116, 32), UDim2.fromOffset(28, 418), "Spr:360°", Color3.fromRGB(255, 215, 130), 10)
 	local srPls = mBtn(pPref, UDim2.fromOffset(26, 32), UDim2.fromOffset(146, 418), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
 	local boPref = mBtn(pPref, UDim2.fromOffset(172, 32), UDim2.fromOffset(178, 418), Color3.fromRGB(135, 34, 42), "Blackout", Color3.fromRGB(255, 255, 255), 10)
+
+	-- Fader Spread di bagian bawah menu Shape (y = 456)
+	local sprTrack = Instance.new("Frame")
+	sprTrack.Size = UDim2.fromOffset(BODY_W - 6, 32)
+	sprTrack.Position = UDim2.fromOffset(0, 456)
+	sprTrack.BackgroundColor3 = Color3.fromRGB(25, 30, 41)
+	sprTrack.BorderSizePixel = 0; sprTrack.ZIndex = 6; sprTrack.Parent = pPref
+	Instance.new("UICorner", sprTrack).CornerRadius = UDim.new(0, 6)
+
+	local sprFill = Instance.new("Frame")
+	sprFill.Size = UDim2.new(1, 0, 1, 0)
+	sprFill.BackgroundColor3 = Color3.fromRGB(165, 108, 36)
+	sprFill.BorderSizePixel = 0; sprFill.ZIndex = 7; sprFill.Parent = sprTrack
+	Instance.new("UICorner", sprFill).CornerRadius = UDim.new(0, 6)
+	state.ui.spreadFill = sprFill
+
+	local sprTitle = Instance.new("TextLabel")
+	sprTitle.Size = UDim2.new(0.55, 0, 1, 0); sprTitle.Position = UDim2.fromOffset(8, 0)
+	sprTitle.BackgroundTransparency = 1; sprTitle.ZIndex = 8; sprTitle.Text = "Spread (0°-360°)"
+	sprTitle.TextColor3 = Color3.fromRGB(255, 240, 200); sprTitle.Font = Enum.Font.GothamBold; sprTitle.TextSize = 11
+	sprTitle.TextXAlignment = Enum.TextXAlignment.Left; sprTitle.Parent = sprTrack
+
+	local sprVal = Instance.new("TextLabel")
+	sprVal.Size = UDim2.new(0.45, -10, 1, 0); sprVal.Position = UDim2.new(0.55, 0, 0, 0)
+	sprVal.BackgroundTransparency = 1; sprVal.ZIndex = 8; sprVal.Text = "360°"
+	sprVal.TextColor3 = Color3.fromRGB(255, 245, 215); sprVal.Font = Enum.Font.GothamBold; sprVal.TextSize = 12
+	sprVal.TextXAlignment = Enum.TextXAlignment.Right; sprVal.Parent = sprTrack
+	state.ui.spreadVal = sprVal
+
+	local sprHit = Instance.new("TextButton")
+	sprHit.Size = UDim2.fromScale(1, 1); sprHit.BackgroundTransparency = 1; sprHit.Text = ""; sprHit.ZIndex = 9; sprHit.Parent = sprTrack
 
 	-- Reel 2 Tab
 	state.ui.chaseStatusLabel = mInfo(pReel, UDim2.fromOffset(BODY_W - 6, 36), UDim2.fromOffset(0, 0), "REEL 2 • Chase OFF", Color3.fromRGB(165, 220, 255), 10)
@@ -1153,7 +1181,7 @@ do
 				fn.refreshGridAndLabels()
 			end)
 			table.insert(badges, "#" .. idx .. "(" .. tag .. "@" .. item.Address .. ")")
-			table.insert(lines, string.format("%s#%d %-18s %d-%d%s", sel and "*" or " ", idx, item.Type, item.Address, item.EndAddress, (sl and sl.running) and (" Sh:" .. sl.shapeName) or ""))
+			table.insert(lines, string.format("%s#%d %-18s %d-%d%s", sel and "*" or " ", idx, item.Type, item.Address, item.EndAddress, (sl and sl.running) and (" Sh:" .. sl.shapeName .. " S" .. sl.spread) or ""))
 		end
 		local targets, expSel = fn.getTargetFixtures()
 		if #badges == 0 then
@@ -1190,21 +1218,40 @@ do
 		fn.syncParamAndFader()
 	end
 
-	-- Drag & Fader bindings
-	local dragW, slideF, dStart, sPos = false, false, Vector2.zero, UDim2.new()
+	local function setSpreadDeg(deg: number)
+		local clamped = math.clamp(math.floor(deg + 0.5), 0, SPREAD_MAX_DEG)
+		state.shapeSpread = clamped
+		local slots = state.shapeSlotsByUniv[state.universe] or {}
+		for _, item in ipairs(fn.getTargetFixtures()) do
+			local sl = slots[item.Index]
+			if sl and sl.running then sl.spread = clamped end
+		end
+		fn.refreshSpreadUI()
+	end
+
+	-- Drag Window, Fader Utama, & Fader Spread
+	local dragW, slideF, slideS, dStart, sPos = false, false, false, Vector2.zero, UDim2.new()
 	local function isBegin(inp: InputObject): boolean return inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch end
-	local function isMove(inp: InputObject): boolean return inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch end
+	local function isMove(inp: InputObject): boolean return inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType.Touch end
 	local function updFaderX(px: number) applyRatio(state.activeParam, math.clamp((px - fTrack.AbsolutePosition.X) / math.max(1, fTrack.AbsoluteSize.X), 0, 1)) end
+	local function updSpreadX(px: number)
+		local r = math.clamp((px - sprTrack.AbsolutePosition.X) / math.max(1, sprTrack.AbsoluteSize.X), 0, 1)
+		setSpreadDeg(r * SPREAD_MAX_DEG)
+	end
 
 	hdr.InputBegan:Connect(function(inp)
-		if not slideF and isBegin(inp) then dragW, dStart, sPos = true, Vector2.new(inp.Position.X, inp.Position.Y), mf.Position end
+		if not slideF and not slideS and isBegin(inp) then dragW, dStart, sPos = true, Vector2.new(inp.Position.X, inp.Position.Y), mf.Position end
 	end)
 	fHit.InputBegan:Connect(function(inp)
-		if not dragW and isBegin(inp) then slideF, pPref.ScrollingEnabled = true, false; updFaderX(inp.Position.X) end
+		if not dragW and not slideS and isBegin(inp) then slideF, pPref.ScrollingEnabled = true, false; updFaderX(inp.Position.X) end
+	end)
+	sprHit.InputBegan:Connect(function(inp)
+		if not dragW and not slideF and isBegin(inp) then slideS, pPref.ScrollingEnabled = true, false; updSpreadX(inp.Position.X) end
 	end)
 	UserInputService.InputChanged:Connect(function(inp)
 		if not isMove(inp) then return end
 		if slideF then updFaderX(inp.Position.X)
+		elseif slideS then updSpreadX(inp.Position.X)
 		elseif dragW then
 			local d = Vector2.new(inp.Position.X, inp.Position.Y) - dStart
 			mf.Position = UDim2.new(sPos.X.Scale, sPos.X.Offset + d.X, sPos.Y.Scale, sPos.Y.Offset + d.Y)
@@ -1212,7 +1259,7 @@ do
 	end)
 	UserInputService.InputEnded:Connect(function(inp)
 		if isBegin(inp) then
-			if slideF then slideF, pPref.ScrollingEnabled = false, true end
+			if slideF or slideS then slideF, slideS, pPref.ScrollingEnabled = false, false, true end
 			dragW = false
 		end
 	end)
@@ -1279,8 +1326,8 @@ do
 	szPls.MouseButton1Click:Connect(function() state.shapeSize = math.clamp(state.shapeSize + 5, 5, 255); fn.refreshShapeUI() end)
 	spMin.MouseButton1Click:Connect(function() state.shapeSpeed = math.clamp(state.shapeSpeed - 0.25, 0.25, 4.0); fn.refreshShapeUI() end)
 	spPls.MouseButton1Click:Connect(function() state.shapeSpeed = math.clamp(state.shapeSpeed + 0.25, 0.25, 4.0); fn.refreshShapeUI() end)
-	srMin.MouseButton1Click:Connect(function() state.shapeSpread = math.clamp(state.shapeSpread - 15, 0, 180); fn.refreshShapeUI() end)
-	srPls.MouseButton1Click:Connect(function() state.shapeSpread = math.clamp(state.shapeSpread + 15, 0, 180); fn.refreshShapeUI() end)
+	srMin.MouseButton1Click:Connect(function() setSpreadDeg(state.shapeSpread - 15) end)
+	srPls.MouseButton1Click:Connect(function() setSpreadDeg(state.shapeSpread + 15) end)
 
 	local function doBO()
 		fn.cancelCueTransition(); fn.stopDimmerChase(false, true); state.activeCueSlot = nil; state.paramRatios.Dimmer = 0
