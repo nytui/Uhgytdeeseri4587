@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Fix Geser UI & Fader (Object InputChanged/InputEnded)
+-- DMX Controller UI (380x400) - Fix Chase Typo + Drag Window + Semua Fader + Spread
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -486,7 +486,7 @@ do
 				local dimmerTargets = {}
 				for _, item in ipairs(targets) do
 					local dimCh = fn.getDimmerChannel(item)
-					if dimCh then table.insert(dimTargets, { item = item, ch = dimCh }) end
+					if dimCh then table.insert(dimmerTargets, { item = item, ch = dimCh }) end
 				end
 				local n = #dimmerTargets
 				local mode = CHASE_MODES[state.chaseModeIdx] or "Chase"
@@ -1234,8 +1234,8 @@ do
 		fn.refreshSpreadUI()
 	end
 
-	-- Drag Window & Semua Fader (InputChanged + InputEnded langsung di objek target)
-	local activeDragKind: string? = nil -- "WIN" | "FADER" | "SPREAD"
+	-- Drag Window & Semua Fader
+	local activeDragKind: string? = nil
 	local activeInputObj: InputObject? = nil
 	local dStart = Vector2.zero
 	local sPos = UDim2.new()
