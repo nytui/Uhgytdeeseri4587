@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (380x400) - Pearl-Style Per-Fixture Shape Overlay + Chase (Fixed Window Drag vs Fader Slide)
+-- DMX Controller UI (380x400) - Main (Cue/Strobo/Standby) + Preferensi (Save Name + Patch/Fader/Chase/Shape) + Reel 2
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -20,6 +20,10 @@ local PAN_MAX_DEG = 540
 local TILT_MAX_DEG = 270
 local DEFAULT_BASE_PAN_RATIO = 170 / 255
 local DEFAULT_BASE_TILT_RATIO = 128 / 255
+
+local CUE_SLOT_COUNT = 6
+local CHASE_SLOT_COUNT = 5
+local STANDBY_SLOT_COUNT = 4
 
 --// Remote Resolver (Car UDP_DMXDATA -> ReplicatedStorage -> Workspace)
 local function isDmxRemote(obj: Instance): boolean
@@ -181,7 +185,7 @@ local AVAILABLE_DEVICE_TYPES = {
 	"Blinder",
 }
 
-local CHASE_MODES = { "Chase", "Conv", "Counter" }
+local CHASE_MODES = { "Chase", "Conv", "Counter", "Blink" }
 local SHAPE_TYPES = { "Circle", "Figure8", "Wave", "Sweep" }
 
 local function getShortTag(devType: string): string
@@ -241,6 +245,27 @@ type FixtureShapeSlot = {
 	baseTilt: number,
 }
 
+type ChasePresetSlot = {
+	name: string,
+	modeIdx: number,
+	stepDelay: number,
+	peakDimmer: number,
+	pulseMode: boolean,
+	explicitSelected: boolean,
+	selectedIndices: { [number]: boolean },
+}
+
+type SceneSnapshotSlot = {
+	name: string,
+	kind: string, -- "CUE" | "STANDBY"
+	channelValues: { [number]: number },
+	shapeSnapshots: { [number]: FixtureShapeSlot },
+	chaseRunning: boolean,
+	chaseModeIdx: number,
+	chaseStepDelay: number,
+	chasePeakDimmer: number,
+}
+
 local state = {
 	universe = 1,
 	addDeviceIdx = 1,
@@ -272,13 +297,18 @@ local state = {
 	univBuffers = {} :: { [number]: buffer },
 	lastSendTime = {} :: { [string]: number },
 	lastSentVal = {} :: { [string]: number },
-	-- Universal Dimmer Chase state
+	-- Chase state
 	chaseRunning = false,
 	chaseSession = 0,
 	chaseModeIdx = 1,
 	chaseStepDelay = 0.12,
 	chasePeakDimmer = 255,
+	chasePulseMode = false,
 	chaseThread = nil :: thread?,
+	-- Mini Brute burst state
+	bruteActive = false,
+	bruteSession = 0,
+	bruteSavedChannels = {} :: { [number]: number },
 	-- Shape Generator UI & Per-Fixture Slots
 	shapeTypeIdx = 1,
 	shapeSize = 40,
@@ -287,6 +317,16 @@ local state = {
 	shapeReverse = false,
 	shapeSlotsByUniv = {} :: { [number]: { [number]: FixtureShapeSlot } },
 	shapeAccum = 0,
+	-- Save / Arm & Named Slots
+	saveArmed = false,
+	saveNameDraft = "",
+	lastActionLabel = "Ready",
+	activeCueSlot = nil :: number?,
+	activeChaseSlot = nil :: number?,
+	activeStandbySlot = nil :: number?,
+	cueSlotsByUniv = {} :: { [number]: { [number]: SceneSnapshotSlot } },
+	chaseSlotsByUniv = {} :: { [number]: { [number]: ChasePresetSlot } },
+	standbySlotsByUniv = {} :: { [number]: { [number]: SceneSnapshotSlot } },
 }
 
 local function ensureUniverse(univ: number)
@@ -298,6 +338,15 @@ local function ensureUniverse(univ: number)
 	end
 	if not state.shapeSlotsByUniv[univ] then
 		state.shapeSlotsByUniv[univ] = {}
+	end
+	if not state.cueSlotsByUniv[univ] then
+		state.cueSlotsByUniv[univ] = {}
+	end
+	if not state.chaseSlotsByUniv[univ] then
+		state.chaseSlotsByUniv[univ] = {}
+	end
+	if not state.standbySlotsByUniv[univ] then
+		state.standbySlotsByUniv[univ] = {}
 	end
 end
 
@@ -335,9 +384,9 @@ local function sendChannelValue(univ: number, channel: number, rawVal: number, b
 	end
 
 	if udpRemote then
-		local buf = buffer.create(3)
-		buffer.writeu16(buf, 0, channel)
-		buffer.writeu8(buf, 2, val)
+		local buf = buffer.create(3) --
+		buffer.writeu16(buf, 0, channel) --
+		buffer.writeu8(buf, 2, val) --
 		pcall(function()
 			udpRemote:FireServer(buf)
 		end)
@@ -523,6 +572,7 @@ local function summarizeTargetsAndDimmers(targets: { PatchedItem }, explicitSele
 	)
 end
 
+-- Forward UI references across tabs
 local chaseToggleBtn: TextButton
 local chaseModeBtn: TextButton
 local chaseSpeedLabel: TextLabel
@@ -534,6 +584,25 @@ local shapeDirBtn: TextButton
 local shapeSizeLabel: TextLabel
 local shapeSpeedLabel: TextLabel
 local shapeSpreadLabel: TextLabel
+
+local mainStatusLabel: TextLabel
+local saveArmBtn: TextButton
+local saveCancelBtn: TextButton
+local saveNameBox: TextBox
+local bruteBtn: TextButton
+
+local cueSlotBtns: { [number]: TextButton } = {}
+local chaseSlotBtns: { [number]: TextButton } = {}
+local standbySlotBtns: { [number]: TextButton } = {}
+local modeBtnMap: { [string]: TextButton } = {}
+
+local function setLiveStatus(msg: string)
+	state.lastActionLabel = msg
+	if mainStatusLabel then
+		local armPrefix = state.saveArmed and "[SAVE ARM] " or ""
+		mainStatusLabel.Text = armPrefix .. msg
+	end
+end
 
 local function bumpChaseSession(): number
 	state.chaseSession += 1
@@ -591,7 +660,12 @@ local function getActiveIndicesForStep(n: number, step: number, mode: string): (
 		return activeSet, "Kosong"
 	end
 
-	if mode == "Conv" then
+	if mode == "Blink" then
+		for i = 1, n do
+			activeSet[i] = true
+		end
+		return activeSet, "ALL-PULSE"
+	elseif mode == "Conv" then
 		local pairsCount = math.ceil(n / 2)
 		local p = ((step - 1) % pairsCount) + 1
 		local leftIdx = p
@@ -626,13 +700,16 @@ local function getActiveIndicesForStep(n: number, step: number, mode: string): (
 	end
 end
 
-local function startDimmerChase()
+local function startDimmerChase(forcePulse: boolean?)
 	local mySession = bumpChaseSession()
 	if state.chaseThread then
 		pcall(task.cancel, state.chaseThread)
 		state.chaseThread = nil
 	end
 	state.chaseRunning = true
+	if forcePulse ~= nil then
+		state.chasePulseMode = forcePulse
+	end
 	if chaseToggleBtn then
 		chaseToggleBtn.Text = "STOP"
 		chaseToggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 50)
@@ -662,6 +739,18 @@ local function startDimmerChase()
 					end
 					sendChannelValue(univ, entry.ch, activeSet[i] and state.chasePeakDimmer or 0, true)
 				end
+
+				if state.chasePulseMode or mode == "Blink" then
+					local pulseOffDelay = math.max(0.015, math.min(0.05, state.chaseStepDelay * 0.35))
+					task.wait(pulseOffDelay)
+					for _, entry in ipairs(dimmerTargets) do
+						if not state.chaseRunning or (state.chaseSession ~= mySession) then
+							return
+						end
+						sendChannelValue(univ, entry.ch, 0, true)
+					end
+				end
+
 				step += 1
 				if chaseStatusLabel then
 					chaseStatusLabel.Text = string.format(
@@ -691,7 +780,7 @@ local function startDimmerChase()
 	end)
 end
 
---// Per-Fixture Shape Generator Math & Loop (Bebas Timpa Channel/Fixture Mana Saja & Balik Pas OFF)
+--// Per-Fixture Shape Generator Math & Loop
 local function evaluateShapeOffsets(shapeName: string, theta: number, sizeVal: number): (number, number)
 	local halfAmpRatio = (sizeVal * 0.5) / MAX_VALUE
 	local panDelta = 0
@@ -926,6 +1015,312 @@ end
 
 RunService.Heartbeat:Connect(stepShapeFrame)
 
+--// Save / Recall Engine for CUE, CHASE (Strobo tab), and STANDBY
+local function resolveSaveLabel(customName: string, fallback: string): string
+	local trimmed = string.gsub(customName, "^%s*(.-)%s*$", "%1")
+	if #trimmed > 0 then
+		return string.sub(trimmed, 1, 14)
+	end
+	return fallback
+end
+
+local function captureSceneSnapshot(univ: number, kind: string, slotName: string): SceneSnapshotSlot
+	ensureUniverse(univ)
+	local buf = state.univBuffers[univ]
+	local list = state.patchedByUniv[univ] or {}
+	local chVals: { [number]: number } = {}
+
+	for _, item in ipairs(list) do
+		for key, offset in pairs(item.Profile) do
+			if key ~= "Group" and key ~= "Span" and type(offset) == "number" then
+				local ch = item.Address + offset
+				if ch >= 1 and ch <= MAX_CHANNELS then
+					chVals[ch] = buffer.readu8(buf, ch - 1) --
+				end
+			end
+		end
+	end
+
+	local shSnaps: { [number]: FixtureShapeSlot } = {}
+	local curSlots = state.shapeSlotsByUniv[univ] or {}
+	for idx, s in pairs(curSlots) do
+		shSnaps[idx] = {
+			running = s.running,
+			shapeName = s.shapeName,
+			reverse = s.reverse,
+			size = s.size,
+			speed = s.speed,
+			spread = s.spread,
+			phase = 0,
+			basePan = s.basePan,
+			baseTilt = s.baseTilt,
+		}
+	end
+
+	return {
+		name = slotName,
+		kind = kind,
+		channelValues = chVals,
+		shapeSnapshots = shSnaps,
+		chaseRunning = state.chaseRunning,
+		chaseModeIdx = state.chaseModeIdx,
+		chaseStepDelay = state.chaseStepDelay,
+		chasePeakDimmer = state.chasePeakDimmer,
+	}
+end
+
+local function applySceneSnapshot(univ: number, snap: SceneSnapshotSlot)
+	ensureUniverse(univ)
+	stopDimmerChase(false)
+	stopAllShapesInUniverse(univ, false)
+
+	for ch, val in pairs(snap.channelValues) do
+		sendChannelValue(univ, ch, val, true)
+	end
+
+	state.shapeSlotsByUniv[univ] = {}
+	local list = state.patchedByUniv[univ] or {}
+	for idx, sSnap in pairs(snap.shapeSnapshots) do
+		local copySlot: FixtureShapeSlot = {
+			running = sSnap.running,
+			shapeName = sSnap.shapeName,
+			reverse = sSnap.reverse,
+			size = sSnap.size,
+			speed = sSnap.speed,
+			spread = sSnap.spread,
+			phase = 0,
+			basePan = sSnap.basePan,
+			baseTilt = sSnap.baseTilt,
+		}
+		state.shapeSlotsByUniv[univ][idx] = copySlot
+		if copySlot.running and list[idx] then
+			writeSlotFrameForFixture(univ, list[idx], copySlot, true)
+		end
+	end
+
+	state.chaseModeIdx = snap.chaseModeIdx or state.chaseModeIdx
+	state.chaseStepDelay = snap.chaseStepDelay or state.chaseStepDelay
+	state.chasePeakDimmer = snap.chasePeakDimmer or state.chasePeakDimmer
+	if snap.chaseRunning then
+		startDimmerChase(false)
+	end
+end
+
+local function captureChasePreset(slotName: string): ChasePresetSlot
+	local _, explicitSel = getTargetFixtures()
+	local selCopy: { [number]: boolean } = {}
+	for k, v in pairs(state.selectedIndices) do
+		if v then
+			selCopy[k] = true
+		end
+	end
+
+	return {
+		name = slotName,
+		modeIdx = state.chaseModeIdx,
+		stepDelay = state.chaseStepDelay,
+		peakDimmer = state.chasePeakDimmer,
+		pulseMode = state.chasePulseMode,
+		explicitSelected = explicitSel,
+		selectedIndices = selCopy,
+	}
+end
+
+local function applyChasePreset(preset: ChasePresetSlot, activateNow: boolean)
+	state.chaseModeIdx = math.clamp(preset.modeIdx, 1, #CHASE_MODES)
+	state.chaseStepDelay = math.clamp(preset.stepDelay, 0.02, 1.0)
+	state.chasePeakDimmer = math.clamp(preset.peakDimmer, 0, 255)
+	state.chasePulseMode = preset.pulseMode
+
+	if preset.explicitSelected then
+		local list = state.patchedByUniv[state.universe] or {}
+		local nextSel: { [number]: boolean } = {}
+		for idx, isSel in pairs(preset.selectedIndices) do
+			if isSel and list[idx] then
+				nextSel[idx] = true
+			end
+		end
+		state.selectedIndices = nextSel
+	end
+
+	if activateNow then
+		startDimmerChase(preset.pulseMode)
+	end
+end
+
+local function setSaveArmed(armed: boolean)
+	state.saveArmed = armed
+	if saveArmBtn then
+		saveArmBtn.Text = armed and "ARMED: PILIH SLOT" or "SAVE"
+		saveArmBtn.BackgroundColor3 = armed and Color3.fromRGB(210, 120, 32) or Color3.fromRGB(42, 120, 82)
+	end
+	if saveCancelBtn then
+		saveCancelBtn.Visible = armed
+	end
+	setLiveStatus(state.lastActionLabel)
+end
+
+local refreshMainSlotsUI: () -> ()
+
+local function handleCueSlotTap(slotIdx: number)
+	local univ = state.universe
+	ensureUniverse(univ)
+	local existing = state.cueSlotsByUniv[univ][slotIdx]
+
+	if state.saveArmed or not existing then
+		local label = resolveSaveLabel(state.saveNameDraft, "Cue " .. tostring(slotIdx))
+		state.cueSlotsByUniv[univ][slotIdx] = captureSceneSnapshot(univ, "CUE", label)
+		state.activeCueSlot = slotIdx
+		setSaveArmed(false)
+		setLiveStatus("Saved C" .. tostring(slotIdx) .. " (" .. label .. ")")
+		refreshMainSlotsUI()
+		return
+	end
+
+	applySceneSnapshot(univ, existing)
+	state.activeCueSlot = slotIdx
+	setLiveStatus("Cue C" .. tostring(slotIdx) .. ": " .. existing.name)
+	refreshMainSlotsUI()
+end
+
+local function handleChaseSlotTap(slotIdx: number)
+	local univ = state.universe
+	ensureUniverse(univ)
+	local existing = state.chaseSlotsByUniv[univ][slotIdx]
+
+	if state.saveArmed or not existing then
+		local label = resolveSaveLabel(state.saveNameDraft, "CS" .. tostring(slotIdx))
+		state.chaseSlotsByUniv[univ][slotIdx] = captureChasePreset(label)
+		state.activeChaseSlot = slotIdx
+		setSaveArmed(false)
+		setLiveStatus("Saved CS" .. tostring(slotIdx) .. " (" .. label .. ")")
+		refreshMainSlotsUI()
+		return
+	end
+
+	applyChasePreset(existing, true)
+	state.activeChaseSlot = slotIdx
+	setLiveStatus("Strobo CS" .. tostring(slotIdx) .. ": " .. existing.name)
+	refreshMainSlotsUI()
+end
+
+local function handleStandbySlotTap(slotIdx: number)
+	local univ = state.universe
+	ensureUniverse(univ)
+	local existing = state.standbySlotsByUniv[univ][slotIdx]
+
+	if state.saveArmed or not existing then
+		local label = resolveSaveLabel(state.saveNameDraft, "SBY " .. tostring(slotIdx))
+		state.standbySlotsByUniv[univ][slotIdx] = captureSceneSnapshot(univ, "STANDBY", label)
+		state.activeStandbySlot = slotIdx
+		setSaveArmed(false)
+		setLiveStatus("Saved SBY" .. tostring(slotIdx) .. " (" .. label .. ")")
+		refreshMainSlotsUI()
+		return
+	end
+
+	applySceneSnapshot(univ, existing)
+	state.activeStandbySlot = slotIdx
+	setLiveStatus("Standby SBY" .. tostring(slotIdx) .. ": " .. existing.name)
+	refreshMainSlotsUI()
+end
+
+local function triggerStandbyHold(beamOn: boolean)
+	local univ = state.universe
+	stopDimmerChase(false)
+	state.paramRatios.Dimmer = beamOn and 1 or 0
+	local list = state.patchedByUniv[univ] or {}
+	local dimVal = beamOn and MAX_VALUE or MIN_VALUE
+
+	for _, item in ipairs(list) do
+		if type(item.Profile.Dimmer) == "number" then
+			sendChannelValue(univ, item.Address + item.Profile.Dimmer, dimVal, true)
+		end
+		if not beamOn then
+			if type(item.Profile.Shutter) == "number" then
+				sendChannelValue(univ, item.Address + item.Profile.Shutter, 0, true)
+			end
+			if type(item.Profile.Effect) == "number" and item.Profile.Group == "Strobe1000W" then
+				sendChannelValue(univ, item.Address + item.Profile.Effect, 0, true)
+			end
+		end
+	end
+
+	setLiveStatus(beamOn and "Standby HOLD+ (Beam Hidup)" or "Standby HOLD (Beam Mati)")
+end
+
+local function releaseMiniBrute()
+	if not state.bruteActive then
+		return
+	end
+	state.bruteSession += 1
+	state.bruteActive = false
+	local univ = state.universe
+	local list = state.patchedByUniv[univ] or {}
+
+	for _, item in ipairs(list) do
+		local dimOff = item.Profile.Dimmer
+		if type(dimOff) == "number" then
+			local ch = item.Address + dimOff
+			local prev = state.bruteSavedChannels[ch] or 0
+			sendChannelValue(univ, ch, prev, true)
+		end
+		local wOff = item.Profile.White
+		if type(wOff) == "number" then
+			local ch = item.Address + wOff
+			local prev = state.bruteSavedChannels[ch] or 0
+			sendChannelValue(univ, ch, prev, true)
+		end
+	end
+	table.clear(state.bruteSavedChannels)
+
+	if bruteBtn then
+		bruteBtn.BackgroundColor3 = Color3.fromRGB(92, 54, 28)
+	end
+	setLiveStatus("Mini Brute OFF")
+end
+
+local function startMiniBrute()
+	if state.bruteActive then
+		return
+	end
+	state.bruteSession += 1
+	local mySession = state.bruteSession
+	state.bruteActive = true
+	table.clear(state.bruteSavedChannels)
+
+	local univ = state.universe
+	ensureUniverse(univ)
+	local buf = state.univBuffers[univ]
+	local targets = getTargetFixtures()
+
+	for _, item in ipairs(targets) do
+		local dimOff = item.Profile.Dimmer
+		if type(dimOff) == "number" then
+			local ch = item.Address + dimOff
+			state.bruteSavedChannels[ch] = buffer.readu8(buf, ch - 1) --
+			sendChannelValue(univ, ch, MAX_VALUE, true)
+		end
+		local wOff = item.Profile.White
+		if type(wOff) == "number" then
+			local ch = item.Address + wOff
+			state.bruteSavedChannels[ch] = buffer.readu8(buf, ch - 1) --
+			sendChannelValue(univ, ch, MAX_VALUE, true)
+		end
+	end
+
+	if bruteBtn then
+		bruteBtn.BackgroundColor3 = Color3.fromRGB(220, 95, 25)
+	end
+	setLiveStatus("Mini Brute FLASH")
+
+	task.delay(0.65, function()
+		if state.bruteActive and state.bruteSession == mySession then
+			releaseMiniBrute()
+		end
+	end)
+end
+
 --// UI Construction (380x400)
 local WIN_W = 380
 local WIN_H = 400
@@ -1038,10 +1433,13 @@ tabBar.ZIndex = 2
 tabBar.Parent = mainFrame
 Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 6)
 
-local function makeTabBtn(text: string, xOffset: number): TextButton
+local TAB_COUNT = 3
+local TAB_W = BODY_W / TAB_COUNT
+
+local function makeTabBtn(text: string, idx: number): TextButton
 	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(0.5, -4, 1, -4)
-	btn.Position = UDim2.fromOffset(xOffset, 2)
+	btn.Size = UDim2.new(0, TAB_W - 4, 1, -4)
+	btn.Position = UDim2.fromOffset(idx * TAB_W + 2, 2)
 	btn.BackgroundColor3 = Color3.fromRGB(35, 42, 56)
 	btn.Text = text
 	btn.TextColor3 = Color3.fromRGB(240, 245, 255)
@@ -1055,8 +1453,9 @@ local function makeTabBtn(text: string, xOffset: number): TextButton
 	return btn
 end
 
-local tabPrefBtn = makeTabBtn("Preferensi", 2)
-local tabReel2Btn = makeTabBtn("Reel 2", BODY_W / 2 + 2)
+local tabMainBtn = makeTabBtn("Main", 0)
+local tabPrefBtn = makeTabBtn("Preferensi", 1)
+local tabReel2Btn = makeTabBtn("Reel 2", 2)
 
 local pagesViewport = Instance.new("Frame")
 pagesViewport.Size = UDim2.new(1, -16, 0, BODY_H)
@@ -1068,24 +1467,32 @@ pagesViewport.ZIndex = 2
 pagesViewport.Parent = mainFrame
 
 local pagesTrack = Instance.new("Frame")
-pagesTrack.Size = UDim2.new(2, 0, 1, 0)
+pagesTrack.Size = UDim2.new(TAB_COUNT, 0, 1, 0)
 pagesTrack.Position = UDim2.fromScale(0, 0)
 pagesTrack.BackgroundTransparency = 1
 pagesTrack.Active = false
 pagesTrack.ZIndex = 2
 pagesTrack.Parent = pagesViewport
 
+local pageMain = Instance.new("Frame")
+pageMain.Size = UDim2.new(1 / TAB_COUNT, 0, 1, 0)
+pageMain.Position = UDim2.fromScale(0, 0)
+pageMain.BackgroundTransparency = 1
+pageMain.Active = false
+pageMain.ZIndex = 2
+pageMain.Parent = pagesTrack
+
 local pagePref = Instance.new("Frame")
-pagePref.Size = UDim2.new(0.5, 0, 1, 0)
-pagePref.Position = UDim2.fromScale(0, 0)
+pagePref.Size = UDim2.new(1 / TAB_COUNT, 0, 1, 0)
+pagePref.Position = UDim2.fromScale(1 / TAB_COUNT, 0)
 pagePref.BackgroundTransparency = 1
 pagePref.Active = false
 pagePref.ZIndex = 2
 pagePref.Parent = pagesTrack
 
 local pageReel2 = Instance.new("Frame")
-pageReel2.Size = UDim2.new(0.5, 0, 1, 0)
-pageReel2.Position = UDim2.fromScale(0.5, 0)
+pageReel2.Size = UDim2.new(1 / TAB_COUNT, 0, 1, 0)
+pageReel2.Position = UDim2.fromScale(2 / TAB_COUNT, 0)
 pageReel2.BackgroundTransparency = 1
 pageReel2.Active = false
 pageReel2.ZIndex = 2
@@ -1101,12 +1508,12 @@ prefScrollFrame.ScrollBarThickness = 4
 prefScrollFrame.ScrollingEnabled = true
 prefScrollFrame.Active = true
 prefScrollFrame.ZIndex = 2
-prefScrollFrame.CanvasSize = UDim2.fromOffset(0, 446)
+prefScrollFrame.CanvasSize = UDim2.fromOffset(0, 484)
 prefScrollFrame.Parent = pagePref
 
 local prefContent = Instance.new("Frame")
 prefContent.Name = "PrefContent"
-prefContent.Size = UDim2.fromOffset(BODY_W - 6, 440)
+prefContent.Size = UDim2.fromOffset(BODY_W - 6, 480)
 prefContent.Position = UDim2.fromOffset(0, 0)
 prefContent.BackgroundTransparency = 1
 prefContent.Active = false
@@ -1163,23 +1570,20 @@ end
 local currentPageIndex = 0
 
 local function snapToPage(idx: number)
-	currentPageIndex = math.clamp(idx, 0, 1)
+	currentPageIndex = math.clamp(idx, 0, TAB_COUNT - 1)
 	local targetPos = UDim2.fromScale(-currentPageIndex, 0)
 	TweenService:Create(pagesTrack, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 		Position = targetPos,
 	}):Play()
 
-	if currentPageIndex == 0 then
-		tabPrefBtn.BackgroundColor3 = Color3.fromRGB(48, 92, 165)
-		tabReel2Btn.BackgroundColor3 = Color3.fromRGB(30, 35, 46)
-	else
-		tabPrefBtn.BackgroundColor3 = Color3.fromRGB(30, 35, 46)
-		tabReel2Btn.BackgroundColor3 = Color3.fromRGB(48, 92, 165)
-	end
+	tabMainBtn.BackgroundColor3 = (currentPageIndex == 0) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
+	tabPrefBtn.BackgroundColor3 = (currentPageIndex == 1) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
+	tabReel2Btn.BackgroundColor3 = (currentPageIndex == 2) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
 end
 
-tabPrefBtn.MouseButton1Click:Connect(function() snapToPage(0) end)
-tabReel2Btn.MouseButton1Click:Connect(function() snapToPage(1) end)
+tabMainBtn.MouseButton1Click:Connect(function() snapToPage(0) end)
+tabPrefBtn.MouseButton1Click:Connect(function() snapToPage(1) end)
+tabReel2Btn.MouseButton1Click:Connect(function() snapToPage(2) end)
 
 local isMinimized = false
 minBtn.MouseButton1Click:Connect(function()
@@ -1191,13 +1595,14 @@ minBtn.MouseButton1Click:Connect(function()
 end)
 
 closeBtn.MouseButton1Click:Connect(function()
+	releaseMiniBrute()
 	stopAllShapesInUniverse(1, false)
 	stopAllShapesInUniverse(2, false)
 	stopDimmerChase(false)
 	screenGui:Destroy()
 end)
 
---// Shared Drag/Slide State (Anti Bentrok Geser Window vs Fader)
+--// Shared Drag/Slide State (Anti Bentrok Geser Window vs Fader vs ScrollingFrame)
 local draggingWindow = false
 local slidingFader = false
 local windowDragInput: InputObject? = nil
@@ -1226,7 +1631,153 @@ do
 	end)
 end
 
---// PAGE 1: PREFERENSI (Full Scrollable Content)
+--// PAGE 0: MAIN (Cue + Strobo/Chase Slots + Standby)
+mainStatusLabel = Instance.new("TextLabel")
+mainStatusLabel.Size = UDim2.new(1, -2, 0, 22)
+mainStatusLabel.Position = UDim2.fromOffset(0, 0)
+mainStatusLabel.BackgroundColor3 = Color3.fromRGB(22, 27, 37)
+mainStatusLabel.Active = false
+mainStatusLabel.ZIndex = 3
+mainStatusLabel.Text = "Ready • Tap C1-C6 / CS1-CS5 / SBY1-SBY4"
+mainStatusLabel.TextColor3 = Color3.fromRGB(160, 220, 255)
+mainStatusLabel.Font = Enum.Font.GothamMedium
+mainStatusLabel.TextSize = 10
+mainStatusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+mainStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+mainStatusLabel.BorderSizePixel = 0
+mainStatusLabel.Parent = pageMain
+Instance.new("UICorner", mainStatusLabel).CornerRadius = UDim.new(0, 5)
+local mainStatusPad = Instance.new("UIPadding", mainStatusLabel)
+mainStatusPad.PaddingLeft = UDim.new(0, 8)
+mainStatusPad.PaddingRight = UDim.new(0, 8)
+
+-- Cue Section (y = 26..104): C1..C6 (2 rows x 3 cols)
+local cueTitleLbl = Instance.new("TextLabel")
+cueTitleLbl.Size = UDim2.fromOffset(180, 16)
+cueTitleLbl.Position = UDim2.fromOffset(0, 26)
+cueTitleLbl.BackgroundTransparency = 1
+cueTitleLbl.Text = "CUE (Warna • Shape • Effect)"
+cueTitleLbl.TextColor3 = Color3.fromRGB(220, 232, 250)
+cueTitleLbl.Font = Enum.Font.GothamBold
+cueTitleLbl.TextSize = 10
+cueTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+cueTitleLbl.Parent = pageMain
+
+for i = 1, CUE_SLOT_COUNT do
+	local col = (i - 1) % 3
+	local row = math.floor((i - 1) / 3)
+	local bx = col * 121
+	local by = 43 + row * 32
+	local btn = makeActionBtn(pageMain, UDim2.fromOffset(118, 29), UDim2.fromOffset(bx, by), Color3.fromRGB(28, 34, 46), "C" .. tostring(i) .. "\nEMPTY", Color3.fromRGB(175, 190, 210), 9)
+	btn.MouseButton1Click:Connect(function()
+		handleCueSlotTap(i)
+	end)
+	cueSlotBtns[i] = btn
+end
+
+-- Strobo / Chase Section (y = 111..232): Patterns + CS1..CS5
+local strobeTitleLbl = Instance.new("TextLabel")
+strobeTitleLbl.Size = UDim2.fromOffset(220, 16)
+strobeTitleLbl.Position = UDim2.fromOffset(0, 111)
+strobeTitleLbl.BackgroundTransparency = 1
+strobeTitleLbl.Text = "STROBO / CHASE (Pola & Slot CS1-CS5)"
+strobeTitleLbl.TextColor3 = Color3.fromRGB(255, 215, 130)
+strobeTitleLbl.Font = Enum.Font.GothamBold
+strobeTitleLbl.TextSize = 10
+strobeTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+strobeTitleLbl.Parent = pageMain
+
+local stroboModes = { "OFF", "CHASE", "CONV", "COUNTER", "BLINK" }
+for idx, mName in ipairs(stroboModes) do
+	local bx = (idx - 1) * 72.5
+	local btn = makeActionBtn(pageMain, UDim2.fromOffset(70, 24), UDim2.fromOffset(bx, 128), Color3.fromRGB(34, 42, 56), mName, Color3.fromRGB(225, 235, 250), 9)
+	modeBtnMap[mName] = btn
+	btn.MouseButton1Click:Connect(function()
+		if mName == "OFF" then
+			stopDimmerChase(true)
+			setLiveStatus("Strobo/Chase OFF")
+		elseif mName == "CHASE" then
+			state.chaseModeIdx = 1
+			startDimmerChase(false)
+			setLiveStatus("Chase ON")
+		elseif mName == "CONV" then
+			state.chaseModeIdx = 2
+			startDimmerChase(false)
+			setLiveStatus("Conv ON")
+		elseif mName == "COUNTER" then
+			state.chaseModeIdx = 3
+			startDimmerChase(false)
+			setLiveStatus("Counter ON")
+		elseif mName == "BLINK" then
+			state.chaseModeIdx = 4
+			startDimmerChase(true)
+			setLiveStatus("Blink Strobo ON")
+		end
+		refreshMainSlotsUI()
+	end)
+end
+
+for i = 1, CHASE_SLOT_COUNT do
+	local col = (i - 1) % 3
+	local row = math.floor((i - 1) / 3)
+	local bx = col * 121
+	local by = 156 + row * 31
+	local btn = makeActionBtn(pageMain, UDim2.fromOffset(118, 28), UDim2.fromOffset(bx, by), Color3.fromRGB(32, 37, 48), "CS" .. tostring(i) .. "\nEMPTY", Color3.fromRGB(185, 200, 220), 9)
+	btn.MouseButton1Click:Connect(function()
+		handleChaseSlotTap(i)
+	end)
+	chaseSlotBtns[i] = btn
+end
+
+-- Standby Section (y = 223..325): SBY 1..SBY 4 + HOLD + HOLD+ + MINI BRUTE
+local sbyTitleLbl = Instance.new("TextLabel")
+sbyTitleLbl.Size = UDim2.fromOffset(220, 16)
+sbyTitleLbl.Position = UDim2.fromOffset(0, 223)
+sbyTitleLbl.BackgroundTransparency = 1
+sbyTitleLbl.Text = "STANDBY (SBY 1-4 • HOLD • BRUTE)"
+sbyTitleLbl.TextColor3 = Color3.fromRGB(150, 255, 195)
+sbyTitleLbl.Font = Enum.Font.GothamBold
+sbyTitleLbl.TextSize = 10
+sbyTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+sbyTitleLbl.Parent = pageMain
+
+for i = 1, STANDBY_SLOT_COUNT do
+	local col = (i - 1) % 2
+	local row = math.floor((i - 1) / 2)
+	local bx = col * 181
+	local by = 240 + row * 28
+	local btn = makeActionBtn(pageMain, UDim2.fromOffset(178, 25), UDim2.fromOffset(bx, by), Color3.fromRGB(28, 38, 36), "SBY " .. tostring(i) .. " • EMPTY", Color3.fromRGB(180, 225, 205), 9)
+	btn.MouseButton1Click:Connect(function()
+		handleStandbySlotTap(i)
+	end)
+	standbySlotBtns[i] = btn
+end
+
+local holdOffBtn = makeActionBtn(pageMain, UDim2.fromOffset(118, 26), UDim2.fromOffset(0, 298), Color3.fromRGB(58, 36, 40), "HOLD (Mati)", Color3.fromRGB(255, 180, 185), 9)
+local holdOnBtn = makeActionBtn(pageMain, UDim2.fromOffset(118, 26), UDim2.fromOffset(121, 298), Color3.fromRGB(32, 68, 48), "HOLD+ (Hidup)", Color3.fromRGB(175, 255, 205), 9)
+bruteBtn = makeActionBtn(pageMain, UDim2.fromOffset(121, 26), UDim2.fromOffset(242, 298), Color3.fromRGB(92, 54, 28), "MINI BRUTE", Color3.fromRGB(255, 225, 150), 9)
+
+holdOffBtn.MouseButton1Click:Connect(function()
+	triggerStandbyHold(false)
+end)
+
+holdOnBtn.MouseButton1Click:Connect(function()
+	triggerStandbyHold(true)
+end)
+
+bruteBtn.MouseButton1InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		startMiniBrute()
+	end
+end)
+
+bruteBtn.MouseButton1InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		releaseMiniBrute()
+	end
+end)
+
+--// PAGE 1: PREFERENSI (Patch + Grid + Fader + Save Menu & Name + Chase + Shape)
 local devPrevBtn = makeActionBtn(prefContent, UDim2.fromOffset(24, 24), UDim2.fromOffset(0, 0), Color3.fromRGB(32, 38, 50), "<", Color3.fromRGB(220, 230, 245), 12)
 local devTypeLabel = makeActionBtn(prefContent, UDim2.fromOffset(142, 24), UDim2.fromOffset(27, 0), Color3.fromRGB(26, 31, 41), AVAILABLE_DEVICE_TYPES[state.addDeviceIdx], Color3.fromRGB(240, 245, 255), 10)
 devTypeLabel.TextTruncate = Enum.TextTruncate.AtEnd
@@ -1331,40 +1882,87 @@ faderHitBtn.Active = true
 faderHitBtn.ZIndex = 5
 faderHitBtn.Parent = faderTrack
 
--- Aksi Cepat (y = 232): Zero | Full | Odd | Even | All
-local zeroBtn = makeActionBtn(prefContent, UDim2.fromOffset(68, 30), UDim2.fromOffset(0, 232), Color3.fromRGB(48, 34, 38), "Zero", Color3.fromRGB(255, 165, 175), 10)
-local fullBtn = makeActionBtn(prefContent, UDim2.fromOffset(68, 30), UDim2.fromOffset(72, 232), Color3.fromRGB(32, 54, 46), "Full", Color3.fromRGB(150, 255, 195), 10)
-local oddBtn = makeActionBtn(prefContent, UDim2.fromOffset(70, 30), UDim2.fromOffset(144, 232), Color3.fromRGB(36, 56, 78), "Odd", Color3.fromRGB(150, 220, 255), 10)
-local evenBtn = makeActionBtn(prefContent, UDim2.fromOffset(70, 30), UDim2.fromOffset(218, 232), Color3.fromRGB(68, 46, 78), "Even", Color3.fromRGB(235, 185, 255), 10)
-local selectAllBtn = makeActionBtn(prefContent, UDim2.fromOffset(66, 30), UDim2.fromOffset(292, 232), Color3.fromRGB(36, 44, 60), "All", Color3.fromRGB(210, 225, 248), 10)
+-- Menu Save & Nama Channel Save (y = 232)
+saveArmBtn = makeActionBtn(prefContent, UDim2.fromOffset(64, 30), UDim2.fromOffset(0, 232), Color3.fromRGB(42, 120, 82), "SAVE", Color3.fromRGB(255, 255, 255), 10)
 
--- Menu Chase (y = 268)
-chaseToggleBtn = makeActionBtn(prefContent, UDim2.fromOffset(66, 32), UDim2.fromOffset(0, 268), Color3.fromRGB(42, 95, 65), "CHASE", Color3.fromRGB(255, 255, 255), 10)
-chaseModeBtn = makeActionBtn(prefContent, UDim2.fromOffset(82, 32), UDim2.fromOffset(72, 268), Color3.fromRGB(34, 44, 62), "Chase", Color3.fromRGB(140, 220, 255), 10)
-local chaseSlowBtn = makeActionBtn(prefContent, UDim2.fromOffset(30, 32), UDim2.fromOffset(160, 268), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
-chaseSpeedLabel = makeInfoBox(prefContent, UDim2.fromOffset(126, 32), UDim2.fromOffset(196, 268), "0.12s (8.3Hz)", Color3.fromRGB(135, 220, 255), 10)
-local chaseFastBtn = makeActionBtn(prefContent, UDim2.fromOffset(30, 32), UDim2.fromOffset(328, 268), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
+saveNameBox = Instance.new("TextBox")
+saveNameBox.Size = UDim2.fromOffset(230, 30)
+saveNameBox.Position = UDim2.fromOffset(68, 232)
+saveNameBox.BackgroundColor3 = Color3.fromRGB(24, 29, 39)
+saveNameBox.BorderSizePixel = 0
+saveNameBox.ClearTextOnFocus = false
+saveNameBox.PlaceholderText = "Nama Cue / Strobo / Standby..."
+saveNameBox.PlaceholderColor3 = Color3.fromRGB(125, 140, 165)
+saveNameBox.Text = ""
+saveNameBox.TextColor3 = Color3.fromRGB(240, 246, 255)
+saveNameBox.Font = Enum.Font.GothamMedium
+saveNameBox.TextSize = 10
+saveNameBox.TextXAlignment = Enum.TextXAlignment.Left
+saveNameBox.Active = true
+saveNameBox.ZIndex = 4
+saveNameBox.Parent = prefContent
+Instance.new("UICorner", saveNameBox).CornerRadius = UDim.new(0, 5)
+local nameBoxPad = Instance.new("UIPadding", saveNameBox)
+nameBoxPad.PaddingLeft = UDim.new(0, 8)
+nameBoxPad.PaddingRight = UDim.new(0, 8)
 
--- Shape Baris 1 (y = 306): ON/OFF/TIMPA Shape | Tipe | FWD/REV
-shapeToggleBtn = makeActionBtn(prefContent, UDim2.fromOffset(84, 32), UDim2.fromOffset(0, 306), Color3.fromRGB(52, 84, 148), "OFF • SHAPE", Color3.fromRGB(255, 255, 255), 10)
-shapeTypeBtn = makeActionBtn(prefContent, UDim2.fromOffset(136, 32), UDim2.fromOffset(88, 306), Color3.fromRGB(34, 44, 62), "Circle", Color3.fromRGB(165, 225, 255), 10)
-shapeDirBtn = makeActionBtn(prefContent, UDim2.fromOffset(130, 32), UDim2.fromOffset(228, 306), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
+saveCancelBtn = makeActionBtn(prefContent, UDim2.fromOffset(56, 30), UDim2.fromOffset(302, 232), Color3.fromRGB(115, 38, 45), "BATAL", Color3.fromRGB(255, 225, 228), 9)
+saveCancelBtn.Visible = false
 
--- Shape Baris 2 (y = 344): Size (- / Size:40 / +) | Speed (- / 1.00x / +)
-local sizeMinusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(0, 344), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
-shapeSizeLabel = makeInfoBox(prefContent, UDim2.fromOffset(120, 32), UDim2.fromOffset(28, 344), "Size:40", Color3.fromRGB(150, 255, 195), 10)
-local sizePlusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(150, 344), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
+saveNameBox:GetPropertyChangedSignal("Text"):Connect(function()
+	state.saveNameDraft = saveNameBox.Text
+end)
 
-local spdMinusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(182, 344), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
-shapeSpeedLabel = makeInfoBox(prefContent, UDim2.fromOffset(120, 32), UDim2.fromOffset(210, 344), "1.00x", Color3.fromRGB(150, 225, 255), 10)
-local spdPlusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(332, 344), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
+saveNameBox.FocusLost:Connect(function()
+	state.saveNameDraft = saveNameBox.Text
+end)
 
--- Shape Baris 3 (y = 382): Spread (- / Spr:45° / +) | Blackout
-local sprMinusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(0, 382), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
-shapeSpreadLabel = makeInfoBox(prefContent, UDim2.fromOffset(120, 32), UDim2.fromOffset(28, 382), "Spr:45°", Color3.fromRGB(255, 215, 130), 10)
-local sprPlusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(150, 382), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
+saveArmBtn.MouseButton1Click:Connect(function()
+	state.saveNameDraft = saveNameBox.Text
+	setSaveArmed(not state.saveArmed)
+	if state.saveArmed then
+		snapToPage(0)
+	end
+end)
 
-local prefBlackoutBtn = makeActionBtn(prefContent, UDim2.fromOffset(176, 32), UDim2.fromOffset(182, 382), Color3.fromRGB(135, 34, 42), "Blackout", Color3.fromRGB(255, 255, 255), 10)
+saveCancelBtn.MouseButton1Click:Connect(function()
+	setSaveArmed(false)
+end)
+
+-- Aksi Cepat (y = 268): Zero | Full | Odd | Even | All
+local zeroBtn = makeActionBtn(prefContent, UDim2.fromOffset(68, 30), UDim2.fromOffset(0, 268), Color3.fromRGB(48, 34, 38), "Zero", Color3.fromRGB(255, 165, 175), 10)
+local fullBtn = makeActionBtn(prefContent, UDim2.fromOffset(68, 30), UDim2.fromOffset(72, 268), Color3.fromRGB(32, 54, 46), "Full", Color3.fromRGB(150, 255, 195), 10)
+local oddBtn = makeActionBtn(prefContent, UDim2.fromOffset(70, 30), UDim2.fromOffset(144, 268), Color3.fromRGB(36, 56, 78), "Odd", Color3.fromRGB(150, 220, 255), 10)
+local evenBtn = makeActionBtn(prefContent, UDim2.fromOffset(70, 30), UDim2.fromOffset(218, 268), Color3.fromRGB(68, 46, 78), "Even", Color3.fromRGB(235, 185, 255), 10)
+local selectAllBtn = makeActionBtn(prefContent, UDim2.fromOffset(66, 30), UDim2.fromOffset(292, 268), Color3.fromRGB(36, 44, 60), "All", Color3.fromRGB(210, 225, 248), 10)
+
+-- Menu Chase (y = 304)
+chaseToggleBtn = makeActionBtn(prefContent, UDim2.fromOffset(66, 32), UDim2.fromOffset(0, 304), Color3.fromRGB(42, 95, 65), "CHASE", Color3.fromRGB(255, 255, 255), 10)
+chaseModeBtn = makeActionBtn(prefContent, UDim2.fromOffset(82, 32), UDim2.fromOffset(72, 304), Color3.fromRGB(34, 44, 62), "Chase", Color3.fromRGB(140, 220, 255), 10)
+local chaseSlowBtn = makeActionBtn(prefContent, UDim2.fromOffset(30, 32), UDim2.fromOffset(160, 304), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
+chaseSpeedLabel = makeInfoBox(prefContent, UDim2.fromOffset(126, 32), UDim2.fromOffset(196, 304), "0.12s (8.3Hz)", Color3.fromRGB(135, 220, 255), 10)
+local chaseFastBtn = makeActionBtn(prefContent, UDim2.fromOffset(30, 32), UDim2.fromOffset(328, 304), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
+
+-- Shape Baris 1 (y = 342)
+shapeToggleBtn = makeActionBtn(prefContent, UDim2.fromOffset(84, 32), UDim2.fromOffset(0, 342), Color3.fromRGB(52, 84, 148), "OFF • SHAPE", Color3.fromRGB(255, 255, 255), 10)
+shapeTypeBtn = makeActionBtn(prefContent, UDim2.fromOffset(136, 32), UDim2.fromOffset(88, 342), Color3.fromRGB(34, 44, 62), "Circle", Color3.fromRGB(165, 225, 255), 10)
+shapeDirBtn = makeActionBtn(prefContent, UDim2.fromOffset(130, 32), UDim2.fromOffset(228, 342), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
+
+-- Shape Baris 2 (y = 380)
+local sizeMinusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(0, 380), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
+shapeSizeLabel = makeInfoBox(prefContent, UDim2.fromOffset(120, 32), UDim2.fromOffset(28, 380), "Size:40", Color3.fromRGB(150, 255, 195), 10)
+local sizePlusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(150, 380), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
+
+local spdMinusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(182, 380), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
+shapeSpeedLabel = makeInfoBox(prefContent, UDim2.fromOffset(120, 32), UDim2.fromOffset(210, 380), "1.00x", Color3.fromRGB(150, 225, 255), 10)
+local spdPlusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(332, 380), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
+
+-- Shape Baris 3 (y = 418)
+local sprMinusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(0, 418), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
+shapeSpreadLabel = makeInfoBox(prefContent, UDim2.fromOffset(120, 32), UDim2.fromOffset(28, 418), "Spr:45°", Color3.fromRGB(255, 215, 130), 10)
+local sprPlusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(150, 418), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
+
+local prefBlackoutBtn = makeActionBtn(prefContent, UDim2.fromOffset(176, 32), UDim2.fromOffset(182, 418), Color3.fromRGB(135, 34, 42), "Blackout", Color3.fromRGB(255, 255, 255), 10)
 
 --// PAGE 2: REEL 2 (Full Scrollable Content)
 chaseStatusLabel = Instance.new("TextLabel")
@@ -1418,6 +2016,80 @@ local function syncReel2Canvas(lineCount: number)
 	local boxH = math.max(248, 28 + lineCount * 16)
 	patchDetailBox.Size = UDim2.fromOffset(BODY_W - 6, boxH)
 	reel2ScrollFrame.CanvasSize = UDim2.fromOffset(0, 76 + boxH + 8)
+end
+
+refreshMainSlotsUI = function()
+	local univ = state.universe
+	ensureUniverse(univ)
+	local cues = state.cueSlotsByUniv[univ]
+	local chSlots = state.chaseSlotsByUniv[univ]
+	local sbySlots = state.standbySlotsByUniv[univ]
+
+	for i = 1, CUE_SLOT_COUNT do
+		local btn = cueSlotBtns[i]
+		if btn then
+			local slot = cues[i]
+			local isActive = (state.activeCueSlot == i)
+			if slot then
+				btn.Text = "C" .. tostring(i) .. "\n" .. slot.name
+				btn.BackgroundColor3 = isActive and Color3.fromRGB(52, 118, 212) or Color3.fromRGB(32, 46, 68)
+				btn.TextColor3 = Color3.fromRGB(245, 250, 255)
+			else
+				btn.Text = "C" .. tostring(i) .. "\nEMPTY"
+				btn.BackgroundColor3 = Color3.fromRGB(26, 31, 42)
+				btn.TextColor3 = Color3.fromRGB(150, 165, 188)
+			end
+		end
+	end
+
+	for i = 1, CHASE_SLOT_COUNT do
+		local btn = chaseSlotBtns[i]
+		if btn then
+			local slot = chSlots[i]
+			local isActive = (state.activeChaseSlot == i) and state.chaseRunning
+			if slot then
+				btn.Text = "CS" .. tostring(i) .. "\n" .. slot.name
+				btn.BackgroundColor3 = isActive and Color3.fromRGB(180, 95, 32) or Color3.fromRGB(46, 40, 28)
+				btn.TextColor3 = Color3.fromRGB(255, 238, 195)
+			else
+				btn.Text = "CS" .. tostring(i) .. "\nEMPTY"
+				btn.BackgroundColor3 = Color3.fromRGB(26, 30, 39)
+				btn.TextColor3 = Color3.fromRGB(150, 165, 188)
+			end
+		end
+	end
+
+	for i = 1, STANDBY_SLOT_COUNT do
+		local btn = standbySlotBtns[i]
+		if btn then
+			local slot = sbySlots[i]
+			local isActive = (state.activeStandbySlot == i)
+			if slot then
+				btn.Text = "SBY" .. tostring(i) .. " • " .. slot.name
+				btn.BackgroundColor3 = isActive and Color3.fromRGB(42, 115, 78) or Color3.fromRGB(28, 46, 40)
+				btn.TextColor3 = Color3.fromRGB(205, 255, 225)
+			else
+				btn.Text = "SBY" .. tostring(i) .. " • EMPTY"
+				btn.BackgroundColor3 = Color3.fromRGB(26, 34, 33)
+				btn.TextColor3 = Color3.fromRGB(150, 175, 165)
+			end
+		end
+	end
+
+	local curMode = CHASE_MODES[state.chaseModeIdx] or "Chase"
+	for mName, mBtn in pairs(modeBtnMap) do
+		local highlight = false
+		if mName == "OFF" then
+			highlight = not state.chaseRunning
+		elseif mName == "BLINK" then
+			highlight = state.chaseRunning and (state.chasePulseMode or curMode == "Blink")
+		else
+			highlight = state.chaseRunning and (curMode == mName)
+		end
+		mBtn.BackgroundColor3 = highlight and Color3.fromRGB(64, 118, 198) or Color3.fromRGB(34, 42, 56)
+	end
+
+	setLiveStatus(state.lastActionLabel)
 end
 
 local function getActiveParamsForSelection(): { string }
@@ -1628,6 +2300,7 @@ local function refreshGridAndLabels()
 
 	refreshChaseUI()
 	refreshShapeUI()
+	refreshMainSlotsUI()
 	syncParamAndFader()
 end
 
@@ -1650,6 +2323,7 @@ local function selectByParity(wantOdd: boolean)
 end
 
 local function clearCurrentUniverseFixtures()
+	releaseMiniBrute()
 	stopAllShapesInUniverse(state.universe, false)
 	stopDimmerChase(false)
 	local univ = state.universe
@@ -1673,6 +2347,7 @@ local function clearCurrentUniverseFixtures()
 end
 
 local function triggerBlackout()
+	releaseMiniBrute()
 	stopDimmerChase(false)
 	state.paramRatios.Dimmer = 0
 	local list = state.patchedByUniv[state.universe] or {}
@@ -1681,6 +2356,7 @@ local function triggerBlackout()
 			sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, 0, true)
 		end
 	end
+	setLiveStatus("BLACKOUT (0)")
 	syncParamAndFader()
 end
 
@@ -1693,6 +2369,7 @@ local function triggerAllDim255()
 			sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true)
 		end
 	end
+	setLiveStatus("ALL DIM 255")
 	syncParamAndFader()
 end
 
@@ -1710,7 +2387,7 @@ do
 		end
 		slidingFader = true
 		faderSlideInput = input
-		prefScrollFrame.ScrollingEnabled = false
+		prefScrollFrame.ScrollingEnabled = false --
 		updateFromX(input.Position.X)
 	end
 
@@ -1718,7 +2395,7 @@ do
 		if slidingFader then
 			slidingFader = false
 			faderSlideInput = nil
-			prefScrollFrame.ScrollingEnabled = true
+			prefScrollFrame.ScrollingEnabled = true --
 		end
 	end
 
@@ -1789,6 +2466,8 @@ addFixtureBtn.MouseButton1Click:Connect(function()
 end)
 
 univBtn.MouseButton1Click:Connect(function()
+	releaseMiniBrute()
+	setSaveArmed(false)
 	stopAllShapesInUniverse(state.universe, true)
 	stopDimmerChase(true)
 	state.universe = (state.universe == 1) and 2 or 1
@@ -1846,13 +2525,16 @@ chaseToggleBtn.MouseButton1Click:Connect(function()
 	if state.chaseRunning then
 		stopDimmerChase(true)
 	else
-		startDimmerChase()
+		startDimmerChase(false)
 	end
+	refreshMainSlotsUI()
 end)
 
 chaseModeBtn.MouseButton1Click:Connect(function()
 	state.chaseModeIdx = (state.chaseModeIdx % #CHASE_MODES) + 1
+	state.chasePulseMode = (CHASE_MODES[state.chaseModeIdx] == "Blink")
 	refreshChaseUI()
+	refreshMainSlotsUI()
 end)
 
 chaseSlowBtn.MouseButton1Click:Connect(function()
