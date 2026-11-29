@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (380x400) - Maain + Preferensi + Reel 2 + Save Modal
+-- DMX Controller UI (380x400) - Main + Preferensi + Reel 2 + Save Modal
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1164,30 +1164,16 @@ end
 local syncParamAndFader: () -> ()
 
 local function stopActiveCue(univ: number, snap: SceneSnapshotSlot?)
+	ensureUniverse(univ)
 	cancelCueTransition()
 	stopDimmerChase(true, true)
 	stopAllShapesInUniverse(univ, false, true)
+	table.clear(state.shapeSlotsByUniv[univ])
 
 	state.paramRatios.Pan = DEFAULT_BASE_PAN_RATIO
 	state.paramRatios.Tilt = DEFAULT_BASE_TILT_RATIO
 	state.paramRatios.PanFine = 0
 	state.paramRatios.TiltFine = 0
-
-	local defaultSlot: FixtureShapeSlot = {
-		running = false,
-		stopping = false,
-		stopElapsed = 0,
-		stopDuration = SHAPE_STOP_DURATION,
-		restoreOnStop = true,
-		shapeName = SHAPE_TYPES[state.shapeTypeIdx] or "Circle",
-		reverse = state.shapeReverse,
-		size = state.shapeSize,
-		speed = state.shapeSpeed,
-		spread = state.shapeSpread,
-		phase = 0,
-		basePan = DEFAULT_BASE_PAN_RATIO,
-		baseTilt = DEFAULT_BASE_TILT_RATIO,
-	}
 
 	if snap then
 		for ch, _ in pairs(snap.channelValues) do
@@ -1197,9 +1183,23 @@ local function stopActiveCue(univ: number, snap: SceneSnapshotSlot?)
 		end
 	end
 
+	local defaultPanCoarse = math.clamp(math.floor(DEFAULT_BASE_PAN_RATIO * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
+	local defaultTiltCoarse = math.clamp(math.floor(DEFAULT_BASE_TILT_RATIO * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
+
 	local list = state.patchedByUniv[univ] or {}
 	for _, item in ipairs(list) do
-		restoreSingleFixtureShapeBase(univ, item, defaultSlot, true)
+		if type(item.Profile.Pan) == "number" then
+			sendChannelValue(univ, item.Address + item.Profile.Pan, defaultPanCoarse, true)
+		end
+		if type(item.Profile.PanFine) == "number" then
+			sendChannelValue(univ, item.Address + item.Profile.PanFine, 0, true)
+		end
+		if type(item.Profile.Tilt) == "number" then
+			sendChannelValue(univ, item.Address + item.Profile.Tilt, defaultTiltCoarse, true)
+		end
+		if type(item.Profile.TiltFine) == "number" then
+			sendChannelValue(univ, item.Address + item.Profile.TiltFine, 0, true)
+		end
 	end
 
 	state.activeCueSlot = nil
