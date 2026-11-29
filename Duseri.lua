@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (380x400) - Miain + Preferensi + Reel 2 + Save Modal
+-- DMX Controller UI (380x400) - Main + Preferensi + Reel 2 + Save Modal
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -13,14 +13,14 @@ local parentGui = (gethui and gethui()) or player:WaitForChild("PlayerGui")
 local MAX_CHANNELS = 512
 local MIN_VALUE = 0
 local MAX_VALUE = 255
-local SEND_THROTTLE = 0.015
+local SEND_THROTTLE = 0.035
 local MAX_PATCH_COUNT = 32
 local PAN_MAX_DEG = 540
 local TILT_MAX_DEG = 270
 local DEFAULT_BASE_PAN_RATIO = 170 / 255
 local DEFAULT_BASE_TILT_RATIO = 128 / 255
 
--- Durasi rem pakem & transisi (detik)
+-- Durasi rem pakem & transisi merata semua fixture (detik)
 local BRAKE_DURATION = 0.45
 local SHAPE_STOP_DURATION = BRAKE_DURATION
 local CUE_TRANSITION_DURATION = 1.5
@@ -636,6 +636,7 @@ local function zeroChaseDimmersNow(univ: number, targets: { PatchedItem })
 	end
 end
 
+-- Rem pakem dimmer dibagi rata ke seluruh tipe fixture yang punya channel Dimmer
 local function brakeDimmerPakem(univ: number, targets: { PatchedItem }, duration: number?)
 	cancelDimmerBrake()
 	state.dimmerBrakeToken += 1
@@ -649,7 +650,10 @@ local function brakeDimmerPakem(univ: number, targets: { PatchedItem }, duration
 	for _, item in ipairs(targets) do
 		local dimCh = getDimmerChannel(item)
 		if dimCh then
-			startMap[dimCh] = buffer.readu8(buf, dimCh - 1)
+			local v = buffer.readu8(buf, dimCh - 1)
+			if v > 0 then
+				startMap[dimCh] = v
+			end
 		end
 	end
 
@@ -823,20 +827,22 @@ local function evaluateShapeOffsets(shapeName: string, theta: number, sizeVal: n
 	return math.sin(theta) * halfAmpRatio, 0
 end
 
-local function write16BitParam(univ: number, item: PatchedItem, coarseKey: string, fineKey: string, ratio: number, bypassThrottle: boolean?)
+local function write16BitParam(univ: number, item: PatchedItem, coarseKey: string, fineKey: string, ratio: number, bypassThrottle: boolean?, skipFine: boolean?)
 	local clamped = math.clamp(ratio, 0, 1)
 	local scaled = clamped * MAX_VALUE
 	local coarseVal = math.clamp(math.floor(scaled), MIN_VALUE, MAX_VALUE)
-	local fineVal = math.clamp(math.floor((scaled - coarseVal) * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
 
 	local coarseOff = item.Profile[coarseKey]
 	if type(coarseOff) == "number" then
 		sendChannelValue(univ, item.Address + coarseOff, coarseVal, bypassThrottle)
 	end
 
-	local fineOff = item.Profile[fineKey]
-	if type(fineOff) == "number" then
-		sendChannelValue(univ, item.Address + fineOff, fineVal, bypassThrottle)
+	if not skipFine then
+		local fineVal = math.clamp(math.floor((scaled - coarseVal) * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
+		local fineOff = item.Profile[fineKey]
+		if type(fineOff) == "number" then
+			sendChannelValue(univ, item.Address + fineOff, fineVal, bypassThrottle)
+		end
 	end
 end
 
@@ -845,14 +851,14 @@ local function restoreSingleFixtureShapeBase(univ: number, item: PatchedItem, sl
 	local baseTilt = math.clamp((slot and slot.baseTilt) or DEFAULT_BASE_TILT_RATIO, 0, 1)
 
 	if type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number" then
-		write16BitParam(univ, item, "Pan", "PanFine", basePan, bypassThrottle)
+		write16BitParam(univ, item, "Pan", "PanFine", basePan, bypassThrottle, false)
 	end
 	if type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number" then
-		write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt, bypassThrottle)
+		write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt, bypassThrottle, false)
 	end
 end
 
-local function writeSlotFrameForFixture(univ: number, item: PatchedItem, slot: FixtureShapeSlot, scaleFactor: number, bypassThrottle: boolean?)
+local function writeSlotFrameForFixture(univ: number, item: PatchedItem, slot: FixtureShapeSlot, scaleFactor: number, bypassThrottle: boolean?, skipFine: boolean?)
 	local hasPan = type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number"
 	local hasTilt = type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number"
 	if not (hasPan or hasTilt) then return end
@@ -863,8 +869,8 @@ local function writeSlotFrameForFixture(univ: number, item: PatchedItem, slot: F
 	local fixtureTheta = slot.phase + ((item.Index - 1) * spreadRad)
 	local dPan, dTilt = evaluateShapeOffsets(slot.shapeName, fixtureTheta, slot.size * k)
 
-	if hasPan then write16BitParam(univ, item, "Pan", "PanFine", slot.basePan + dPan, bypassThrottle) end
-	if hasTilt then write16BitParam(univ, item, "Tilt", "TiltFine", slot.baseTilt + dTilt, bypassThrottle) end
+	if hasPan then write16BitParam(univ, item, "Pan", "PanFine", slot.basePan + dPan, bypassThrottle, skipFine) end
+	if hasTilt then write16BitParam(univ, item, "Tilt", "TiltFine", slot.baseTilt + dTilt, bypassThrottle, skipFine) end
 end
 
 local function areTargetsRunningShape(univ: number, targets: { PatchedItem }): boolean
@@ -994,7 +1000,7 @@ local function applyOrToggleTargetsShape(forceTurnOff: boolean?, restoreOnStop: 
 			baseTilt = keepBaseTilt,
 		}
 		slots[item.Index] = newSlot
-		writeSlotFrameForFixture(univ, item, newSlot, 1, false)
+		writeSlotFrameForFixture(univ, item, newSlot, 1, false, false)
 	end
 
 	setLiveStatus("Shape ON • " .. shapeName)
@@ -1055,7 +1061,7 @@ local function finalizeCueSnapshot(univ: number, snap: SceneSnapshotSlot)
 		}
 		state.shapeSlotsByUniv[univ][idx] = copySlot
 		if copySlot.running and list[idx] then
-			writeSlotFrameForFixture(univ, list[idx], copySlot, 1, false)
+			writeSlotFrameForFixture(univ, list[idx], copySlot, 1, false, false)
 		end
 	end
 
@@ -1095,7 +1101,7 @@ local function stepShapeFrame(dt: number)
 	stepCueTransition(dt)
 
 	state.shapeAccum += dt
-	if state.shapeAccum < 0.016 then return end
+	if state.shapeAccum < 0.033 then return end
 	local stepDt = state.shapeAccum
 	state.shapeAccum = 0
 
@@ -1111,7 +1117,6 @@ local function stepShapeFrame(dt: number)
 						slot.stopElapsed += stepDt
 						local dur = math.max(0.08, slot.stopDuration)
 						local t = math.clamp(slot.stopElapsed / dur, 0, 1)
-						-- Rem pakem: cepat menggigit lalu mengunci bersih ke titik base
 						local pakem = (1 - t) ^ 3
 						local scaleFactor = pakem
 						local speedScale = (1 - t) ^ 2
@@ -1129,7 +1134,7 @@ local function stepShapeFrame(dt: number)
 							if math.abs(slot.phase) > math.pi * 1000 then
 								slot.phase %= (math.pi * 2)
 							end
-							writeSlotFrameForFixture(univ, item, slot, scaleFactor, false)
+							writeSlotFrameForFixture(univ, item, slot, scaleFactor, false, true)
 						end
 					else
 						local dirSign = slot.reverse and -1 or 1
@@ -1137,7 +1142,7 @@ local function stepShapeFrame(dt: number)
 						if math.abs(slot.phase) > math.pi * 1000 then
 							slot.phase %= (math.pi * 2)
 						end
-						writeSlotFrameForFixture(univ, item, slot, 1, false)
+						writeSlotFrameForFixture(univ, item, slot, 1, false, false)
 					end
 				end
 			end
@@ -1209,9 +1214,9 @@ local function stopActiveCue(univ: number, snap: SceneSnapshotSlot?)
 	stopDimmerChase(false, true)
 	stopAllShapesInUniverse(univ, true, false)
 
-	local targets = getTargetFixtures()
-	if #targets > 0 then
-		brakeDimmerPakem(univ, targets, BRAKE_DURATION)
+	local list = state.patchedByUniv[univ] or {}
+	if #list > 0 then
+		brakeDimmerPakem(univ, list, BRAKE_DURATION)
 	end
 
 	state.paramRatios.Dimmer = 0
@@ -1233,7 +1238,6 @@ local function stopActiveCue(univ: number, snap: SceneSnapshotSlot?)
 	local panTiltChannels: { [number]: number } = {}
 	local priorityZeroChannels: { number } = {}
 	local otherZeroChannels: { number } = {}
-	local list = state.patchedByUniv[univ] or {}
 
 	for _, item in ipairs(list) do
 		if type(item.Profile.Shutter) == "number" then
