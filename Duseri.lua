@@ -20,6 +20,10 @@ local TILT_MAX_DEG = 270
 local DEFAULT_BASE_PAN_RATIO = 170 / 255
 local DEFAULT_BASE_TILT_RATIO = 128 / 255
 
+-- Durasi efek (detik) - bisa lu ubah sesuai selera
+local SHAPE_STOP_DURATION = 1.5 -- beberapa detik melambat sebelum diem
+local CUE_TRANSITION_DURATION = 1.5 -- beberapa detik transisi pindah Cue
+
 local CUE_SLOT_COUNT = 6
 local CHASE_SLOT_COUNT = 5
 local STANDBY_SLOT_COUNT = 4
@@ -248,6 +252,10 @@ type PatchedItem = {
 
 type FixtureShapeSlot = {
 	running: boolean,
+	stopping: boolean,
+	stopElapsed: number,
+	stopDuration: number,
+	restoreOnStop: boolean,
 	shapeName: string,
 	reverse: boolean,
 	size: number,
@@ -277,6 +285,16 @@ type SceneSnapshotSlot = {
 	chaseModeIdx: number,
 	chaseStepDelay: number,
 	chasePeakDimmer: number,
+}
+
+type CueTransitionState = {
+	active: boolean,
+	univ: number,
+	elapsed: number,
+	duration: number,
+	startVals: { [number]: number },
+	targetVals: { [number]: number },
+	pendingSnap: SceneSnapshotSlot?,
 }
 
 local state = {
@@ -314,7 +332,15 @@ local state = {
 	shapeReverse = false,
 	shapeSlotsByUniv = {} :: { [number]: { [number]: FixtureShapeSlot } },
 	shapeAccum = 0,
-	saveArmed = false,
+	cueTransition = {
+		active = false,
+		univ = 1,
+		elapsed = 0,
+		duration = CUE_TRANSITION_DURATION,
+		startVals = {},
+		targetVals = {},
+		pendingSnap = nil,
+	} :: CueTransitionState,
 	saveModalOpen = false,
 	saveOptionIdx = 1,
 	saveNameDraft = "",
@@ -561,8 +587,7 @@ local shapeSpeedLabel: TextLabel
 local shapeSpreadLabel: TextLabel
 
 local mainStatusLabel: TextLabel
-local saveArmBtn: TextButton
-local saveCancelBtn: TextButton
+local saveOpenBtn: TextButton
 local saveNameBox: TextBox
 local bruteBtn: TextButton
 
@@ -580,9 +605,13 @@ local modeBtnMap: { [string]: TextButton } = {}
 local function setLiveStatus(msg: string)
 	state.lastActionLabel = msg
 	if mainStatusLabel then
-		local armPrefix = state.saveArmed and "[SAVE ARM] " or ""
-		mainStatusLabel.Text = armPrefix .. msg
+		mainStatusLabel.Text = msg
 	end
+end
+
+local function cancelCueTransition()
+	state.cueTransition.active = false
+	state.cueTransition.pendingSnap = nil
 end
 
 local function bumpChaseSession(): number
@@ -590,19 +619,25 @@ local function bumpChaseSession(): number
 	return state.chaseSession
 end
 
-local function zeroChaseDimmers(univ: number, targets: { PatchedItem }, mySession: number)
-	for pass = 1, 2 do
-		if state.chaseSession ~= mySession then return end
-		for _, item in ipairs(targets) do
-			if state.chaseSession ~= mySession then return end
-			local dimCh = getDimmerChannel(item)
-			if dimCh then sendChannelValue(univ, dimCh, 0, true) end
+local function zeroChaseDimmersNow(univ: number, targets: { PatchedItem })
+	for _, item in ipairs(targets) do
+		local dimCh = getDimmerChannel(item)
+		if dimCh then
+			sendChannelValue(univ, dimCh, 0, true)
 		end
-		if pass == 1 then task.wait(0.02) end
 	end
 end
 
-local function stopDimmerChase(zeroTargets: boolean?)
+local function zeroChaseDimmers(univ: number, targets: { PatchedItem }, mySession: number)
+	zeroChaseDimmersNow(univ, targets)
+	task.delay(0.02, function()
+		if state.chaseSession == mySession and not state.chaseRunning then
+			zeroChaseDimmersNow(univ, targets)
+		end
+	end)
+end
+
+local function stopDimmerChase(zeroTargets: boolean?, immediate: boolean?)
 	local mySession = bumpChaseSession()
 	state.chaseRunning = false
 	if state.chaseThread then
@@ -616,9 +651,13 @@ local function stopDimmerChase(zeroTargets: boolean?)
 	if zeroTargets then
 		local univ = state.universe
 		local targets = getTargetFixtures()
-		state.chaseThread = task.spawn(function()
-			zeroChaseDimmers(univ, targets, mySession)
-		end)
+		if immediate then
+			zeroChaseDimmersNow(univ, targets)
+		else
+			state.chaseThread = task.spawn(function()
+				zeroChaseDimmers(univ, targets, mySession)
+			end)
+		end
 	end
 	if chaseStatusLabel then
 		local targets, explicitSel = getTargetFixtures()
@@ -696,7 +735,7 @@ local function startDimmerChase(forcePulse: boolean?)
 				local activeSet, labelHit = getActiveIndicesForStep(n, step, mode)
 				for i, entry in ipairs(dimmerTargets) do
 					if not state.chaseRunning or (state.chaseSession ~= mySession) then return end
-					sendChannelValue(univ, entry.ch, activeSet[i] and state.chasePeakDimmer or 0, true)
+					sendChannelValue(univ, entry.ch, activeSet[i] and state.chasePeakDimmer or 0, false)
 				end
 
 				if state.chasePulseMode or mode == "Blink" then
@@ -704,7 +743,7 @@ local function startDimmerChase(forcePulse: boolean?)
 					task.wait(pulseOffDelay)
 					for _, entry in ipairs(dimmerTargets) do
 						if not state.chaseRunning or (state.chaseSession ~= mySession) then return end
-						sendChannelValue(univ, entry.ch, 0, true)
+						sendChannelValue(univ, entry.ch, 0, false)
 					end
 				end
 
@@ -760,27 +799,28 @@ local function write16BitParam(univ: number, item: PatchedItem, coarseKey: strin
 	end
 end
 
-local function restoreSingleFixtureShapeBase(univ: number, item: PatchedItem, slot: FixtureShapeSlot?)
+local function restoreSingleFixtureShapeBase(univ: number, item: PatchedItem, slot: FixtureShapeSlot?, bypassThrottle: boolean?)
 	local basePan = math.clamp((slot and slot.basePan) or state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO, 0, 1)
 	local baseTilt = math.clamp((slot and slot.baseTilt) or state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO, 0, 1)
 
 	if type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number" then
-		write16BitParam(univ, item, "Pan", "PanFine", basePan, true)
+		write16BitParam(univ, item, "Pan", "PanFine", basePan, bypassThrottle)
 	end
 	if type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number" then
-		write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt, true)
+		write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt, bypassThrottle)
 	end
 end
 
-local function writeSlotFrameForFixture(univ: number, item: PatchedItem, slot: FixtureShapeSlot, bypassThrottle: boolean?)
+local function writeSlotFrameForFixture(univ: number, item: PatchedItem, slot: FixtureShapeSlot, scaleFactor: number, bypassThrottle: boolean?)
 	local hasPan = type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number"
 	local hasTilt = type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number"
 	if not (hasPan or hasTilt) then return end
 
+	local k = math.clamp(scaleFactor, 0, 1)
 	local dirSign = slot.reverse and -1 or 1
 	local spreadRad = math.rad(slot.spread) * dirSign
 	local fixtureTheta = slot.phase + ((item.Index - 1) * spreadRad)
-	local dPan, dTilt = evaluateShapeOffsets(slot.shapeName, fixtureTheta, slot.size)
+	local dPan, dTilt = evaluateShapeOffsets(slot.shapeName, fixtureTheta, slot.size * k)
 
 	if hasPan then write16BitParam(univ, item, "Pan", "PanFine", slot.basePan + dPan, bypassThrottle) end
 	if hasTilt then write16BitParam(univ, item, "Tilt", "TiltFine", slot.baseTilt + dTilt, bypassThrottle) end
@@ -792,25 +832,45 @@ local function areTargetsRunningShape(univ: number, targets: { PatchedItem }): b
 	if #targets == 0 then return false end
 	for _, item in ipairs(targets) do
 		local s = slots[item.Index]
-		if not (s and s.running) then return false end
+		if not (s and s.running and not s.stopping) then return false end
 	end
 	return true
+end
+
+local function areTargetsStoppingShape(univ: number, targets: { PatchedItem }): boolean
+	ensureUniverse(univ)
+	local slots = state.shapeSlotsByUniv[univ]
+	if #targets == 0 then return false end
+	for _, item in ipairs(targets) do
+		local s = slots[item.Index]
+		if s and s.running and s.stopping then return true end
+	end
+	return false
 end
 
 local function refreshShapeUI()
 	local shapeName = SHAPE_TYPES[state.shapeTypeIdx] or "Circle"
 	local targets = getTargetFixtures()
 	local anyRunning = false
+	local anyStopping = false
 	local allRunning = (#targets > 0)
 	local slots = state.shapeSlotsByUniv[state.universe] or {}
 
 	for _, item in ipairs(targets) do
 		local s = slots[item.Index]
-		if s and s.running then anyRunning = true else allRunning = false end
+		if s and s.running then
+			anyRunning = true
+			if s.stopping then anyStopping = true end
+		else
+			allRunning = false
+		end
 	end
 
 	if shapeToggleBtn then
-		if allRunning then
+		if anyStopping then
+			shapeToggleBtn.Text = "STOPPING..."
+			shapeToggleBtn.BackgroundColor3 = Color3.fromRGB(165, 115, 38)
+		elseif allRunning then
 			shapeToggleBtn.Text = "ON • STOP"
 			shapeToggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 50)
 		elseif anyRunning then
@@ -831,33 +891,46 @@ local function refreshShapeUI()
 	if shapeSpreadLabel then shapeSpreadLabel.Text = "Spr:" .. tostring(state.shapeSpread) .. "°" end
 end
 
+local function beginStoppingShapeSlot(univ: number, item: PatchedItem, slot: FixtureShapeSlot, restoreOnStop: boolean, durationSec: number?)
+	if not slot.running then return end
+	if slot.stopping then
+		slot.restoreOnStop = restoreOnStop
+		return
+	end
+	slot.stopping = true
+	slot.stopElapsed = 0
+	slot.stopDuration = math.max(0.2, durationSec or SHAPE_STOP_DURATION)
+	slot.restoreOnStop = restoreOnStop
+end
+
 local function applyOrToggleTargetsShape(forceTurnOff: boolean?, restoreOnStop: boolean?)
 	local univ = state.universe
 	ensureUniverse(univ)
 	local slots = state.shapeSlotsByUniv[univ]
 	local targets = getTargetFixtures()
 	local shapeName = SHAPE_TYPES[state.shapeTypeIdx] or "Circle"
+	local wantRestore = (restoreOnStop ~= false)
 
 	if forceTurnOff then
 		for _, item in ipairs(targets) do
 			local existing = slots[item.Index]
 			if existing and existing.running then
-				existing.running = false
-				if restoreOnStop ~= false then restoreSingleFixtureShapeBase(univ, item, existing) end
+				beginStoppingShapeSlot(univ, item, existing, wantRestore, SHAPE_STOP_DURATION)
 			end
 		end
+		setLiveStatus(string.format("Shape off dlm %.1fs...", SHAPE_STOP_DURATION))
 		refreshShapeUI()
 		return
 	end
 
-	if areTargetsRunningShape(univ, targets) then
+	if areTargetsRunningShape(univ, targets) or areTargetsStoppingShape(univ, targets) then
 		for _, item in ipairs(targets) do
 			local existing = slots[item.Index]
-			if existing then
-				existing.running = false
-				if restoreOnStop ~= false then restoreSingleFixtureShapeBase(univ, item, existing) end
+			if existing and existing.running then
+				beginStoppingShapeSlot(univ, item, existing, wantRestore, SHAPE_STOP_DURATION)
 			end
 		end
+		setLiveStatus(string.format("Shape off dlm %.1fs...", SHAPE_STOP_DURATION))
 		refreshShapeUI()
 		return
 	end
@@ -869,6 +942,10 @@ local function applyOrToggleTargetsShape(forceTurnOff: boolean?, restoreOnStop: 
 
 		local newSlot: FixtureShapeSlot = {
 			running = true,
+			stopping = false,
+			stopElapsed = 0,
+			stopDuration = SHAPE_STOP_DURATION,
+			restoreOnStop = wantRestore,
 			shapeName = shapeName,
 			reverse = state.shapeReverse,
 			size = state.shapeSize,
@@ -879,31 +956,107 @@ local function applyOrToggleTargetsShape(forceTurnOff: boolean?, restoreOnStop: 
 			baseTilt = keepBaseTilt,
 		}
 		slots[item.Index] = newSlot
-		writeSlotFrameForFixture(univ, item, newSlot, true)
+		writeSlotFrameForFixture(univ, item, newSlot, 1, false)
 	end
 
+	setLiveStatus("Shape ON • " .. shapeName)
 	refreshShapeUI()
 end
 
-local function stopAllShapesInUniverse(univ: number, restoreOnStop: boolean?)
+local function stopAllShapesInUniverse(univ: number, restoreOnStop: boolean?, immediate: boolean?)
 	ensureUniverse(univ)
 	local slots = state.shapeSlotsByUniv[univ]
 	local list = state.patchedByUniv[univ] or {}
+	local wantRestore = (restoreOnStop ~= false)
+
 	for _, item in ipairs(list) do
 		local s = slots[item.Index]
 		if s and s.running then
-			s.running = false
-			if restoreOnStop ~= false then restoreSingleFixtureShapeBase(univ, item, s) end
+			if immediate then
+				s.running = false
+				s.stopping = false
+				if wantRestore then restoreSingleFixtureShapeBase(univ, item, s, true) end
+			else
+				beginStoppingShapeSlot(univ, item, s, wantRestore, SHAPE_STOP_DURATION)
+			end
 		end
 	end
 	refreshShapeUI()
 end
 
+local function finalizeCueSnapshot(univ: number, snap: SceneSnapshotSlot)
+	ensureUniverse(univ)
+	stopDimmerChase(false, false)
+
+	for ch, val in pairs(snap.channelValues) do
+		sendChannelValue(univ, ch, val, false)
+	end
+
+	state.shapeSlotsByUniv[univ] = {}
+	local list = state.patchedByUniv[univ] or {}
+	for idx, sSnap in pairs(snap.shapeSnapshots) do
+		local copySlot: FixtureShapeSlot = {
+			running = sSnap.running,
+			stopping = false,
+			stopElapsed = 0,
+			stopDuration = SHAPE_STOP_DURATION,
+			restoreOnStop = true,
+			shapeName = sSnap.shapeName,
+			reverse = sSnap.reverse,
+			size = sSnap.size,
+			speed = sSnap.speed,
+			spread = sSnap.spread,
+			phase = 0,
+			basePan = sSnap.basePan,
+			baseTilt = sSnap.baseTilt,
+		}
+		state.shapeSlotsByUniv[univ][idx] = copySlot
+		if copySlot.running and list[idx] then
+			writeSlotFrameForFixture(univ, list[idx], copySlot, 1, false)
+		end
+	end
+
+	state.chaseModeIdx = snap.chaseModeIdx or state.chaseModeIdx
+	state.chaseStepDelay = snap.chaseStepDelay or state.chaseStepDelay
+	state.chasePeakDimmer = snap.chasePeakDimmer or state.chasePeakDimmer
+	if snap.chaseRunning then startDimmerChase(false) end
+	refreshShapeUI()
+end
+
+local function stepCueTransition(dt: number)
+	local tr = state.cueTransition
+	if not tr.active then return end
+
+	tr.elapsed += dt
+	local t = math.clamp(tr.elapsed / math.max(0.05, tr.duration), 0, 1)
+	local eased = t * t * (3 - 2 * t)
+
+	for ch, targetVal in pairs(tr.targetVals) do
+		local startVal = tr.startVals[ch] or targetVal
+		local blended = startVal + ((targetVal - startVal) * eased)
+		sendChannelValue(tr.univ, ch, blended, false)
+	end
+
+	if t >= 1 then
+		local pending = tr.pendingSnap
+		local targetUniv = tr.univ
+		tr.active = false
+		tr.pendingSnap = nil
+		if pending then
+			finalizeCueSnapshot(targetUniv, pending)
+		end
+	end
+end
+
 local function stepShapeFrame(dt: number)
+	stepCueTransition(dt)
+
 	state.shapeAccum += dt
-	if state.shapeAccum < 0.03 then return end
+	if state.shapeAccum < 0.016 then return end
 	local stepDt = state.shapeAccum
 	state.shapeAccum = 0
+
+	local anyFinishedStopping = false
 
 	for univ, list in pairs(state.patchedByUniv) do
 		local slots = state.shapeSlotsByUniv[univ]
@@ -911,21 +1064,53 @@ local function stepShapeFrame(dt: number)
 			for _, item in ipairs(list) do
 				local slot = slots[item.Index]
 				if slot and slot.running then
-					local dirSign = slot.reverse and -1 or 1
-					slot.phase += stepDt * slot.speed * math.pi * 2 * dirSign
-					if math.abs(slot.phase) > math.pi * 1000 then
-						slot.phase %= (math.pi * 2)
+					local scaleFactor = 1
+					local speedScale = 1
+
+					if slot.stopping then
+						slot.stopElapsed += stepDt
+						local progress = math.clamp(slot.stopElapsed / math.max(0.1, slot.stopDuration), 0, 1)
+						local easeOut = 1 - progress
+						scaleFactor = easeOut * easeOut
+						speedScale = easeOut
+
+						if progress >= 1 then
+							slot.running = false
+							slot.stopping = false
+							anyFinishedStopping = true
+							if slot.restoreOnStop then
+								restoreSingleFixtureShapeBase(univ, item, slot, false)
+							end
+						else
+							local dirSign = slot.reverse and -1 or 1
+							slot.phase += stepDt * slot.speed * speedScale * math.pi * 2 * dirSign
+							if math.abs(slot.phase) > math.pi * 1000 then
+								slot.phase %= (math.pi * 2)
+							end
+							writeSlotFrameForFixture(univ, item, slot, scaleFactor, false)
+						end
+					else
+						local dirSign = slot.reverse and -1 or 1
+						slot.phase += stepDt * slot.speed * math.pi * 2 * dirSign
+						if math.abs(slot.phase) > math.pi * 1000 then
+							slot.phase %= (math.pi * 2)
+						end
+						writeSlotFrameForFixture(univ, item, slot, 1, false)
 					end
-					writeSlotFrameForFixture(univ, item, slot, true)
 				end
 			end
 		end
+	end
+
+	if anyFinishedStopping then
+		refreshShapeUI()
+		setLiveStatus("Shape diem")
 	end
 end
 
 RunService.Heartbeat:Connect(stepShapeFrame)
 
---// Save / Recall Engine
+--// Save / Recall Engine (Khusus lewat Popup Save)
 local function resolveSaveLabel(customName: string, fallback: string): string
 	local trimmed = string.gsub(customName, "^%s*(.-)%s*$", "%1")
 	if #trimmed > 0 then return string.sub(trimmed, 1, 14) end
@@ -953,9 +1138,19 @@ local function captureSceneSnapshot(univ: number, kind: string, slotName: string
 	local curSlots = state.shapeSlotsByUniv[univ] or {}
 	for idx, s in pairs(curSlots) do
 		shSnaps[idx] = {
-			running = s.running, shapeName = s.shapeName, reverse = s.reverse,
-			size = s.size, speed = s.speed, spread = s.spread, phase = 0,
-			basePan = s.basePan, baseTilt = s.baseTilt,
+			running = s.running,
+			stopping = false,
+			stopElapsed = 0,
+			stopDuration = SHAPE_STOP_DURATION,
+			restoreOnStop = true,
+			shapeName = s.shapeName,
+			reverse = s.reverse,
+			size = s.size,
+			speed = s.speed,
+			spread = s.spread,
+			phase = 0,
+			basePan = s.basePan,
+			baseTilt = s.baseTilt,
 		}
 	end
 
@@ -966,33 +1161,61 @@ local function captureSceneSnapshot(univ: number, kind: string, slotName: string
 	}
 end
 
-local function applySceneSnapshot(univ: number, snap: SceneSnapshotSlot)
-	ensureUniverse(univ)
-	stopDimmerChase(false)
-	stopAllShapesInUniverse(univ, false)
+local function stopActiveCue(univ: number, snap: SceneSnapshotSlot?)
+	cancelCueTransition()
+	stopDimmerChase(true, true)
+	stopAllShapesInUniverse(univ, true, true)
 
-	for ch, val in pairs(snap.channelValues) do
-		sendChannelValue(univ, ch, val, true)
+	local list = state.patchedByUniv[univ] or {}
+	for _, item in ipairs(list) do
+		local slot = state.shapeSlotsByUniv[univ] and state.shapeSlotsByUniv[univ][item.Index]
+		restoreSingleFixtureShapeBase(univ, item, slot, true)
 	end
 
-	state.shapeSlotsByUniv[univ] = {}
-	local list = state.patchedByUniv[univ] or {}
-	for idx, sSnap in pairs(snap.shapeSnapshots) do
-		local copySlot: FixtureShapeSlot = {
-			running = sSnap.running, shapeName = sSnap.shapeName, reverse = sSnap.reverse,
-			size = sSnap.size, speed = sSnap.speed, spread = sSnap.spread, phase = 0,
-			basePan = sSnap.basePan, baseTilt = sSnap.baseTilt,
-		}
-		state.shapeSlotsByUniv[univ][idx] = copySlot
-		if copySlot.running and list[idx] then
-			writeSlotFrameForFixture(univ, list[idx], copySlot, true)
+	if snap then
+		for ch, _ in pairs(snap.channelValues) do
+			if ch >= 1 and ch <= MAX_CHANNELS then
+				sendChannelValue(univ, ch, 0, true)
+			end
 		end
 	end
 
-	state.chaseModeIdx = snap.chaseModeIdx or state.chaseModeIdx
-	state.chaseStepDelay = snap.chaseStepDelay or state.chaseStepDelay
-	state.chasePeakDimmer = snap.chasePeakDimmer or state.chasePeakDimmer
-	if snap.chaseRunning then startDimmerChase(false) end
+	state.activeCueSlot = nil
+end
+
+local function applySceneSnapshot(univ: number, snap: SceneSnapshotSlot, durationSec: number?)
+	ensureUniverse(univ)
+	local dur = durationSec or CUE_TRANSITION_DURATION
+
+	if dur <= 0 then
+		cancelCueTransition()
+		stopAllShapesInUniverse(univ, false, true)
+		finalizeCueSnapshot(univ, snap)
+		return
+	end
+
+	stopAllShapesInUniverse(univ, false, false)
+
+	local buf = state.univBuffers[univ]
+	local startVals: { [number]: number } = {}
+	local targetVals: { [number]: number } = {}
+
+	for ch, targetVal in pairs(snap.channelValues) do
+		if ch >= 1 and ch <= MAX_CHANNELS then
+			startVals[ch] = buffer.readu8(buf, ch - 1)
+			targetVals[ch] = targetVal
+		end
+	end
+
+	state.cueTransition = {
+		active = true,
+		univ = univ,
+		elapsed = 0,
+		duration = dur,
+		startVals = startVals,
+		targetVals = targetVals,
+		pendingSnap = snap,
+	}
 end
 
 local function captureChasePreset(slotName: string): ChasePresetSlot
@@ -1051,30 +1274,9 @@ end
 local function setSaveModalOpen(open: boolean)
 	state.saveModalOpen = open
 	if open then
-		state.saveArmed = false
-		if saveArmBtn then
-			saveArmBtn.Text = "SAVE"
-			saveArmBtn.BackgroundColor3 = Color3.fromRGB(42, 120, 82)
-		end
-		if saveCancelBtn then saveCancelBtn.Visible = false end
 		syncSaveNameBoxes(state.saveNameDraft)
 	end
 	refreshSaveModalUI()
-	setLiveStatus(state.lastActionLabel)
-end
-
-local function setSaveArmed(armed: boolean)
-	state.saveArmed = armed
-	if armed then
-		state.saveModalOpen = false
-		refreshSaveModalUI()
-	end
-	if saveArmBtn then
-		saveArmBtn.Text = armed and "ARMED: PILIH SLOT" or "SAVE"
-		saveArmBtn.BackgroundColor3 = armed and Color3.fromRGB(210, 120, 32) or Color3.fromRGB(42, 120, 82)
-	end
-	if saveCancelBtn then saveCancelBtn.Visible = armed end
-	setLiveStatus(state.lastActionLabel)
 end
 
 local function saveToSpecificOption(optIdx: number, rawName: string)
@@ -1098,13 +1300,7 @@ local function saveToSpecificOption(optIdx: number, rawName: string)
 	end
 
 	syncSaveNameBoxes("")
-	state.saveArmed = false
 	state.saveModalOpen = false
-	if saveArmBtn then
-		saveArmBtn.Text = "SAVE"
-		saveArmBtn.BackgroundColor3 = Color3.fromRGB(42, 120, 82)
-	end
-	if saveCancelBtn then saveCancelBtn.Visible = false end
 	refreshSaveModalUI()
 	refreshMainSlotsUI()
 end
@@ -1113,21 +1309,23 @@ local function handleCueSlotTap(slotIdx: number)
 	local univ = state.universe
 	ensureUniverse(univ)
 	local existing = state.cueSlotsByUniv[univ][slotIdx]
+	if not existing then
+		setLiveStatus("C" .. tostring(slotIdx) .. " kosong • Save lewat popup")
+		return
+	end
 
-	if state.saveArmed or not existing then
-		local label = resolveSaveLabel(state.saveNameDraft, "Cue " .. tostring(slotIdx))
-		state.cueSlotsByUniv[univ][slotIdx] = captureSceneSnapshot(univ, "CUE", label)
-		state.activeCueSlot = slotIdx
-		syncSaveNameBoxes("")
-		setSaveArmed(false)
-		setLiveStatus("Saved C" .. tostring(slotIdx) .. " (" .. label .. ")")
+	-- Klik ke-2 di slot Cue yang sama = langsung stop instan & balik ke posisi awal
+	if state.activeCueSlot == slotIdx then
+		stopActiveCue(univ, existing)
+		setLiveStatus("Cue C" .. tostring(slotIdx) .. " STOP INSTAN (" .. existing.name .. ")")
+		refreshShapeUI()
 		refreshMainSlotsUI()
 		return
 	end
 
-	applySceneSnapshot(univ, existing)
+	applySceneSnapshot(univ, existing, CUE_TRANSITION_DURATION)
 	state.activeCueSlot = slotIdx
-	setLiveStatus("Cue C" .. tostring(slotIdx) .. ": " .. existing.name)
+	setLiveStatus(string.format("Pindah ke C%d (%s) dlm %.1fs...", slotIdx, existing.name, CUE_TRANSITION_DURATION))
 	refreshMainSlotsUI()
 end
 
@@ -1135,15 +1333,8 @@ local function handleChaseSlotTap(slotIdx: number)
 	local univ = state.universe
 	ensureUniverse(univ)
 	local existing = state.chaseSlotsByUniv[univ][slotIdx]
-
-	if state.saveArmed or not existing then
-		local label = resolveSaveLabel(state.saveNameDraft, "CS" .. tostring(slotIdx))
-		state.chaseSlotsByUniv[univ][slotIdx] = captureChasePreset(label)
-		state.activeChaseSlot = slotIdx
-		syncSaveNameBoxes("")
-		setSaveArmed(false)
-		setLiveStatus("Saved CS" .. tostring(slotIdx) .. " (" .. label .. ")")
-		refreshMainSlotsUI()
+	if not existing then
+		setLiveStatus("CS" .. tostring(slotIdx) .. " kosong • Save lewat popup")
 		return
 	end
 
@@ -1157,19 +1348,12 @@ local function handleStandbySlotTap(slotIdx: number)
 	local univ = state.universe
 	ensureUniverse(univ)
 	local existing = state.standbySlotsByUniv[univ][slotIdx]
-
-	if state.saveArmed or not existing then
-		local label = resolveSaveLabel(state.saveNameDraft, "SBY " .. tostring(slotIdx))
-		state.standbySlotsByUniv[univ][slotIdx] = captureSceneSnapshot(univ, "STANDBY", label)
-		state.activeStandbySlot = slotIdx
-		syncSaveNameBoxes("")
-		setSaveArmed(false)
-		setLiveStatus("Saved SBY" .. tostring(slotIdx) .. " (" .. label .. ")")
-		refreshMainSlotsUI()
+	if not existing then
+		setLiveStatus("SBY" .. tostring(slotIdx) .. " kosong • Save lewat popup")
 		return
 	end
 
-	applySceneSnapshot(univ, existing)
+	applySceneSnapshot(univ, existing, 0)
 	state.activeStandbySlot = slotIdx
 	setLiveStatus("Standby SBY" .. tostring(slotIdx) .. ": " .. existing.name)
 	refreshMainSlotsUI()
@@ -1177,21 +1361,22 @@ end
 
 local function triggerStandbyHold(beamOn: boolean)
 	local univ = state.universe
-	stopDimmerChase(false)
+	cancelCueTransition()
+	stopDimmerChase(false, false)
 	state.paramRatios.Dimmer = beamOn and 1 or 0
 	local list = state.patchedByUniv[univ] or {}
 	local dimVal = beamOn and MAX_VALUE or MIN_VALUE
 
 	for _, item in ipairs(list) do
 		if type(item.Profile.Dimmer) == "number" then
-			sendChannelValue(univ, item.Address + item.Profile.Dimmer, dimVal, true)
+			sendChannelValue(univ, item.Address + item.Profile.Dimmer, dimVal, false)
 		end
 		if not beamOn then
 			if type(item.Profile.Shutter) == "number" then
-				sendChannelValue(univ, item.Address + item.Profile.Shutter, 0, true)
+				sendChannelValue(univ, item.Address + item.Profile.Shutter, 0, false)
 			end
 			if type(item.Profile.Effect) == "number" and item.Profile.Group == "Strobe1000W" then
-				sendChannelValue(univ, item.Address + item.Profile.Effect, 0, true)
+				sendChannelValue(univ, item.Address + item.Profile.Effect, 0, false)
 			end
 		end
 	end
@@ -1210,12 +1395,12 @@ local function releaseMiniBrute()
 		local dimOff = item.Profile.Dimmer
 		if type(dimOff) == "number" then
 			local ch = item.Address + dimOff
-			sendChannelValue(univ, ch, state.bruteSavedChannels[ch] or 0, true)
+			sendChannelValue(univ, ch, state.bruteSavedChannels[ch] or 0, false)
 		end
 		local wOff = item.Profile.White
 		if type(wOff) == "number" then
 			local ch = item.Address + wOff
-			sendChannelValue(univ, ch, state.bruteSavedChannels[ch] or 0, true)
+			sendChannelValue(univ, ch, state.bruteSavedChannels[ch] or 0, false)
 		end
 	end
 	table.clear(state.bruteSavedChannels)
@@ -1241,13 +1426,13 @@ local function startMiniBrute()
 		if type(dimOff) == "number" then
 			local ch = item.Address + dimOff
 			state.bruteSavedChannels[ch] = buffer.readu8(buf, ch - 1)
-			sendChannelValue(univ, ch, MAX_VALUE, true)
+			sendChannelValue(univ, ch, MAX_VALUE, false)
 		end
 		local wOff = item.Profile.White
 		if type(wOff) == "number" then
 			local ch = item.Address + wOff
 			state.bruteSavedChannels[ch] = buffer.readu8(buf, ch - 1)
-			sendChannelValue(univ, ch, MAX_VALUE, true)
+			sendChannelValue(univ, ch, MAX_VALUE, false)
 		end
 	end
 
@@ -1528,10 +1713,11 @@ minBtn.MouseButton1Click:Connect(function()
 end)
 
 closeBtn.MouseButton1Click:Connect(function()
+	cancelCueTransition()
 	releaseMiniBrute()
-	stopAllShapesInUniverse(1, false)
-	stopAllShapesInUniverse(2, false)
-	stopDimmerChase(false)
+	stopAllShapesInUniverse(1, false, true)
+	stopAllShapesInUniverse(2, false, true)
+	stopDimmerChase(false, true)
 	screenGui:Destroy()
 end)
 
@@ -1543,7 +1729,7 @@ local startPos = UDim2.new()
 
 header.InputBegan:Connect(function(input)
 	if slidingFader then return end
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
 		draggingWindow = true
 		dragStart = Vector2.new(input.Position.X, input.Position.Y)
 		startPos = mainFrame.Position
@@ -1557,7 +1743,7 @@ mainStatusLabel.Position = UDim2.fromOffset(0, 0)
 mainStatusLabel.BackgroundColor3 = Color3.fromRGB(22, 27, 37)
 mainStatusLabel.Active = false
 mainStatusLabel.ZIndex = 6
-mainStatusLabel.Text = "MAIN • Tap C1-C6 / CS1-CS5 / SBY1-SBY4"
+mainStatusLabel.Text = "MAIN • Tap C1-C6 (2x Stop) / CS1-CS5 / SBY1-SBY4"
 mainStatusLabel.TextColor3 = Color3.fromRGB(160, 220, 255)
 mainStatusLabel.Font = Enum.Font.GothamMedium
 mainStatusLabel.TextSize = 10
@@ -1576,7 +1762,7 @@ cueTitleLbl.Position = UDim2.fromOffset(0, 26)
 cueTitleLbl.BackgroundTransparency = 1
 cueTitleLbl.Active = false
 cueTitleLbl.ZIndex = 6
-cueTitleLbl.Text = "CUE (Warna • Shape • Effect)"
+cueTitleLbl.Text = "CUE (Tap 2x = Stop)"
 cueTitleLbl.TextColor3 = Color3.fromRGB(220, 232, 250)
 cueTitleLbl.Font = Enum.Font.GothamBold
 cueTitleLbl.TextSize = 10
@@ -1613,7 +1799,7 @@ for idx, mName in ipairs(stroboModes) do
 	modeBtnMap[mName] = btn
 	btn.MouseButton1Click:Connect(function()
 		if mName == "OFF" then
-			stopDimmerChase(true)
+			stopDimmerChase(true, true)
 			setLiveStatus("Strobo/Chase OFF")
 		elseif mName == "CHASE" then
 			state.chaseModeIdx = 1
@@ -1677,13 +1863,13 @@ holdOffBtn.MouseButton1Click:Connect(function() triggerStandbyHold(false) end)
 holdOnBtn.MouseButton1Click:Connect(function() triggerStandbyHold(true) end)
 
 bruteBtn.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
 		startMiniBrute()
 	end
 end)
 
 bruteBtn.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
 		releaseMiniBrute()
 	end
 end)
@@ -1789,11 +1975,11 @@ faderHitBtn.Active = true
 faderHitBtn.ZIndex = 9
 faderHitBtn.Parent = faderTrack
 
-saveArmBtn = makeActionBtn(prefScrollFrame, UDim2.fromOffset(64, 30), UDim2.fromOffset(0, 232), Color3.fromRGB(42, 120, 82), "SAVE", Color3.fromRGB(255, 255, 255), 10)
+saveOpenBtn = makeActionBtn(prefScrollFrame, UDim2.fromOffset(72, 30), UDim2.fromOffset(0, 232), Color3.fromRGB(42, 120, 82), "SAVE", Color3.fromRGB(255, 255, 255), 10)
 
 saveNameBox = Instance.new("TextBox")
-saveNameBox.Size = UDim2.fromOffset(226, 30)
-saveNameBox.Position = UDim2.fromOffset(68, 232)
+saveNameBox.Size = UDim2.fromOffset(278, 30)
+saveNameBox.Position = UDim2.fromOffset(76, 232)
 saveNameBox.BackgroundColor3 = Color3.fromRGB(24, 29, 39)
 saveNameBox.BorderSizePixel = 0
 saveNameBox.ClearTextOnFocus = false
@@ -1812,9 +1998,6 @@ local nameBoxPad = Instance.new("UIPadding", saveNameBox)
 nameBoxPad.PaddingLeft = UDim.new(0, 8)
 nameBoxPad.PaddingRight = UDim.new(0, 8)
 
-saveCancelBtn = makeActionBtn(prefScrollFrame, UDim2.fromOffset(56, 30), UDim2.fromOffset(298, 232), Color3.fromRGB(115, 38, 45), "BATAL", Color3.fromRGB(255, 225, 228), 9)
-saveCancelBtn.Visible = false
-
 saveNameBox:GetPropertyChangedSignal("Text"):Connect(function()
 	syncSaveNameBoxes(saveNameBox.Text)
 end)
@@ -1822,16 +2005,12 @@ saveNameBox.FocusLost:Connect(function()
 	syncSaveNameBoxes(saveNameBox.Text)
 end)
 
-saveArmBtn.MouseButton1Click:Connect(function()
+saveOpenBtn.MouseButton1Click:Connect(function()
 	syncSaveNameBoxes(saveNameBox.Text)
 	setSaveModalOpen(not state.saveModalOpen)
 end)
 
-saveCancelBtn.MouseButton1Click:Connect(function()
-	setSaveArmed(false)
-end)
-
---// SAVE MODAL POPUP (Tema UI + Struktur Desain)
+--// SAVE MODAL POPUP (Satu-satunya jalur Save)
 saveModalOverlay = Instance.new("Frame")
 saveModalOverlay.Name = "SaveModalOverlay"
 saveModalOverlay.Size = UDim2.new(1, 0, 1, 0)
@@ -2184,6 +2363,7 @@ local function syncParamAndFader()
 end
 
 local function applyRatioToTargets(paramName: string, ratio: number)
+	cancelCueTransition()
 	local r = math.clamp(ratio, 0, 1)
 	state.paramRatios[paramName] = r
 
@@ -2202,15 +2382,15 @@ local function applyRatioToTargets(paramName: string, ratio: number)
 
 		local offset = item.Profile[paramName]
 		if type(offset) == "number" then
-			sendChannelValue(state.universe, item.Address + offset, coarseVal, true)
+			sendChannelValue(state.universe, item.Address + offset, coarseVal, false)
 		end
 
 		if paramName == "Pan" and type(item.Profile.PanFine) == "number" then
 			state.paramRatios.PanFine = fineVal / MAX_VALUE
-			sendChannelValue(state.universe, item.Address + item.Profile.PanFine, fineVal, true)
+			sendChannelValue(state.universe, item.Address + item.Profile.PanFine, fineVal, false)
 		elseif paramName == "Tilt" and type(item.Profile.TiltFine) == "number" then
 			state.paramRatios.TiltFine = fineVal / MAX_VALUE
-			sendChannelValue(state.universe, item.Address + item.Profile.TiltFine, fineVal, true)
+			sendChannelValue(state.universe, item.Address + item.Profile.TiltFine, fineVal, false)
 		end
 	end
 
@@ -2252,7 +2432,7 @@ local function refreshGridAndLabels()
 		local tag = getShortTag(item.Type)
 		local isSel = state.selectedIndices[idx] == true
 		local sSlot = slots[idx]
-		local shTag = (sSlot and sSlot.running) and (" [" .. (sSlot.reverse and "R" or "F") .. "]") or ""
+		local shTag = (sSlot and sSlot.running) and (" [" .. (sSlot.stopping and "S" or (sSlot.reverse and "R" or "F")) .. "]") or ""
 
 		local box = makeActionBtn(
 			gridFrame, UDim2.fromOffset(66, 40), UDim2.fromOffset(0, 0),
@@ -2278,7 +2458,7 @@ local function refreshGridAndLabels()
 		local dimCh = getDimmerChannel(item)
 		local dimText = dimCh and ("DimCh:" .. tostring(dimCh)) or "NoDim"
 		local selMark = isSel and "*" or " "
-		local shInfo = (sSlot and sSlot.running) and (" Sh:" .. sSlot.shapeName .. (sSlot.reverse and "-REV" or "-FWD")) or ""
+		local shInfo = (sSlot and sSlot.running) and (" Sh:" .. sSlot.shapeName .. (sSlot.stopping and "-STOP" or (sSlot.reverse and "-REV" or "-FWD"))) or ""
 		table.insert(detailLines, string.format("%s#%d %-18s %d-%d %s%s", selMark, idx, item.Type, item.Address, item.EndAddress, dimText, shInfo))
 	end
 
@@ -2315,9 +2495,10 @@ local function selectByParity(wantOdd: boolean)
 end
 
 local function clearCurrentUniverseFixtures()
+	cancelCueTransition()
 	releaseMiniBrute()
-	stopAllShapesInUniverse(state.universe, false)
-	stopDimmerChase(false)
+	stopAllShapesInUniverse(state.universe, false, true)
+	stopDimmerChase(false, true)
 	local univ = state.universe
 	ensureUniverse(univ)
 
@@ -2325,7 +2506,7 @@ local function clearCurrentUniverseFixtures()
 	for _, item in ipairs(list) do
 		for key, offset in pairs(item.Profile) do
 			if key ~= "Group" and key ~= "Span" and type(offset) == "number" then
-				sendChannelValue(univ, item.Address + offset, 0, true)
+				sendChannelValue(univ, item.Address + offset, 0, false)
 			end
 		end
 	end
@@ -2334,31 +2515,36 @@ local function clearCurrentUniverseFixtures()
 	state.shapeSlotsByUniv[univ] = {}
 	state.selectedIndices = {}
 	state.activeBoxIndex = nil
+	state.activeCueSlot = nil
 	buffer.fill(state.univBuffers[univ], 0, 0, MAX_CHANNELS)
 	refreshGridAndLabels()
 end
 
 local function triggerBlackout()
+	cancelCueTransition()
 	releaseMiniBrute()
-	stopDimmerChase(false)
+	stopDimmerChase(false, true)
+	state.activeCueSlot = nil
 	state.paramRatios.Dimmer = 0
 	local list = state.patchedByUniv[state.universe] or {}
 	for _, item in ipairs(list) do
 		if type(item.Profile.Dimmer) == "number" then
-			sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, 0, true)
+			sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, 0, false)
 		end
 	end
 	setLiveStatus("BLACKOUT (0)")
 	syncParamAndFader()
+	refreshMainSlotsUI()
 end
 
 local function triggerAllDim255()
-	stopDimmerChase(false)
+	cancelCueTransition()
+	stopDimmerChase(false, true)
 	state.paramRatios.Dimmer = 1
 	local list = state.patchedByUniv[state.universe] or {}
 	for _, item in ipairs(list) do
 		if type(item.Profile.Dimmer) == "number" then
-			sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true)
+			sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, false)
 		end
 	end
 	setLiveStatus("ALL DIM 255")
@@ -2375,7 +2561,7 @@ do
 
 	faderHitBtn.InputBegan:Connect(function(input)
 		if draggingWindow then return end
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
 			slidingFader = true
 			prefScrollFrame.ScrollingEnabled = false
 			updateFromX(input.Position.X)
@@ -2383,7 +2569,7 @@ do
 	end)
 
 	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
 			if slidingFader then
 				slidingFader = false
 				prefScrollFrame.ScrollingEnabled = true
@@ -2428,10 +2614,11 @@ addFixtureBtn.MouseButton1Click:Connect(function()
 	refreshGridAndLabels()
 end)
 univBtn.MouseButton1Click:Connect(function()
+	cancelCueTransition()
 	releaseMiniBrute()
-	setSaveArmed(false)
-	stopAllShapesInUniverse(state.universe, true)
-	stopDimmerChase(true)
+	setSaveModalOpen(false)
+	stopAllShapesInUniverse(state.universe, true, true)
+	stopDimmerChase(true, true)
 	state.universe = (state.universe == 1) and 2 or 1
 	ensureUniverse(state.universe)
 	state.selectedIndices = {}
@@ -2474,7 +2661,7 @@ selectAllBtn.MouseButton1Click:Connect(function()
 end)
 
 chaseToggleBtn.MouseButton1Click:Connect(function()
-	if state.chaseRunning then stopDimmerChase(true) else startDimmerChase(false) end
+	if state.chaseRunning then stopDimmerChase(true, true) else startDimmerChase(false) end
 	refreshMainSlotsUI()
 end)
 chaseModeBtn.MouseButton1Click:Connect(function()
