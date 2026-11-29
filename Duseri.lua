@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (380x400) - Base Pan 170 / Base Tilt 128 (Tilt Down=Front, Up=Back) + Shape + Chase
+-- DMX Controller UI (380x400) - Save Pre-Shape Pan/Tilt on ON & Restore on OFF + Chase
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -18,6 +18,8 @@ local SEND_THROTTLE = 0.02
 local MAX_PATCH_COUNT = 32
 local PAN_MAX_DEG = 540
 local TILT_MAX_DEG = 270
+local DEFAULT_BASE_PAN_RATIO = 170 / 255
+local DEFAULT_BASE_TILT_RATIO = 128 / 255
 
 --// Remote Resolver (Car UDP_DMXDATA -> ReplicatedStorage -> Workspace)
 local function isDmxRemote(obj: Instance): boolean
@@ -245,9 +247,9 @@ local state = {
 		Effect = 0,
 		Effect2 = 0,
 		Speed = 0,
-		Pan = 170 / 255,
+		Pan = DEFAULT_BASE_PAN_RATIO,
 		PanFine = 0,
-		Tilt = 128 / 255,
+		Tilt = DEFAULT_BASE_TILT_RATIO,
 		TiltFine = 0,
 		Color = 0,
 		Gobo = 0,
@@ -273,6 +275,8 @@ local state = {
 	shapeSpread = 45,
 	shapeReverse = false,
 	shapePhase = 0,
+	shapeSavedPan = nil :: number?,
+	shapeSavedTilt = nil :: number?,
 }
 
 local function ensureUniverse(univ: number)
@@ -337,16 +341,6 @@ local function applyCurrentRatiosToItem(univ: number, item: PatchedItem, bypassT
 				local val = math.clamp(math.floor(ratio * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
 				sendChannelValue(univ, ch, val, bypassThrottle)
 			end
-		end
-	end
-end
-
-local function rebuildAllUniverses()
-	for univ, buf in pairs(state.univBuffers) do
-		buffer.fill(buf, 0, 0, MAX_CHANNELS)
-		local list = state.patchedByUniv[univ] or {}
-		for _, item in ipairs(list) do
-			applyCurrentRatiosToItem(univ, item, false)
 		end
 	end
 end
@@ -710,7 +704,7 @@ local function evaluateShapeOffsets(shapeName: string, theta: number, halfAmpRat
 	return panDelta, tiltDelta
 end
 
-local function write16BitParam(univ: number, item: PatchedItem, coarseKey: string, fineKey: string, ratio: number)
+local function write16BitParam(univ: number, item: PatchedItem, coarseKey: string, fineKey: string, ratio: number, bypassThrottle: boolean?)
 	local clamped = math.clamp(ratio, 0, 1)
 	local scaled = clamped * MAX_VALUE
 	local coarseVal = math.clamp(math.floor(scaled), MIN_VALUE, MAX_VALUE)
@@ -718,32 +712,48 @@ local function write16BitParam(univ: number, item: PatchedItem, coarseKey: strin
 
 	local coarseOff = item.Profile[coarseKey]
 	if type(coarseOff) == "number" then
-		sendChannelValue(univ, item.Address + coarseOff, coarseVal, false)
+		sendChannelValue(univ, item.Address + coarseOff, coarseVal, bypassThrottle)
 	end
 
 	local fineOff = item.Profile[fineKey]
 	if type(fineOff) == "number" then
-		sendChannelValue(univ, item.Address + fineOff, fineVal, false)
+		sendChannelValue(univ, item.Address + fineOff, fineVal, bypassThrottle)
 	end
 end
 
-local function stepShapeFrame(dt: number)
-	if not state.shapeRunning then
-		return
-	end
+local function restoreShapeBasePositions(univ: number, targets: { PatchedItem })
+	local basePan = math.clamp(state.shapeSavedPan or state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO, 0, 1)
+	local baseTilt = math.clamp(state.shapeSavedTilt or state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO, 0, 1)
+	state.shapeSavedPan = nil
+	state.shapeSavedTilt = nil
 
-	local dirSign = state.shapeReverse and -1 or 1
-	state.shapePhase += dt * state.shapeSpeed * math.pi * 2 * dirSign
-	if math.abs(state.shapePhase) > math.pi * 1000 then
-		state.shapePhase %= (math.pi * 2)
-	end
+	state.paramRatios.Pan = basePan
+	state.paramRatios.Tilt = baseTilt
 
+	local panScaled = basePan * MAX_VALUE
+	local panCoarse = math.clamp(math.floor(panScaled), MIN_VALUE, MAX_VALUE)
+	local panFine = math.clamp(math.floor((panScaled - panCoarse) * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
+	state.paramRatios.PanFine = panFine / MAX_VALUE
+
+	local tiltScaled = baseTilt * MAX_VALUE
+	local tiltCoarse = math.clamp(math.floor(tiltScaled), MIN_VALUE, MAX_VALUE)
+	local tiltFine = math.clamp(math.floor((tiltScaled - tiltCoarse) * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
+	state.paramRatios.TiltFine = tiltFine / MAX_VALUE
+
+	for _, item in ipairs(targets) do
+		write16BitParam(univ, item, "Pan", "PanFine", basePan, true)
+		write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt, true)
+	end
+end
+
+local function applyShapeSample(theta: number, bypassThrottle: boolean?)
 	local shapeName = SHAPE_TYPES[state.shapeTypeIdx] or "Circle"
 	local halfAmp = getPearlHalfAmplitudeRatio()
+	local dirSign = state.shapeReverse and -1 or 1
 	local spreadRad = math.rad(state.shapeSpread) * dirSign
 
-	local basePan = state.paramRatios.Pan or (170 / 255)
-	local baseTilt = state.paramRatios.Tilt or (128 / 255)
+	local basePan = state.shapeSavedPan or state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO
+	local baseTilt = state.shapeSavedTilt or state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO
 	local univ = state.universe
 	local targets = getTargetFixtures()
 
@@ -751,13 +761,13 @@ local function stepShapeFrame(dt: number)
 		local hasPan = type(item.Profile.Pan) == "number"
 		local hasTilt = type(item.Profile.Tilt) == "number"
 		if hasPan or hasTilt then
-			local theta = state.shapePhase + ((i - 1) * spreadRad)
-			local dPan, dTilt = evaluateShapeOffsets(shapeName, theta, halfAmp)
+			local fixtureTheta = theta + ((i - 1) * spreadRad)
+			local dPan, dTilt = evaluateShapeOffsets(shapeName, fixtureTheta, halfAmp)
 			if hasPan then
-				write16BitParam(univ, item, "Pan", "PanFine", basePan + dPan)
+				write16BitParam(univ, item, "Pan", "PanFine", basePan + dPan, bypassThrottle)
 			end
 			if hasTilt then
-				write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt + dTilt)
+				write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt + dTilt, bypassThrottle)
 			end
 		end
 	end
@@ -767,7 +777,7 @@ local function refreshShapeUI()
 	local shapeName = SHAPE_TYPES[state.shapeTypeIdx] or "Circle"
 
 	if shapeToggleBtn then
-		shapeToggleBtn.Text = state.shapeRunning and "STOP" or "SHAPE"
+		shapeToggleBtn.Text = state.shapeRunning and "ON • STOP" or "OFF • SHAPE"
 		shapeToggleBtn.BackgroundColor3 = state.shapeRunning and Color3.fromRGB(185, 55, 50) or Color3.fromRGB(52, 84, 148)
 	end
 	if shapeTypeBtn then
@@ -786,6 +796,43 @@ local function refreshShapeUI()
 	if shapeSpreadLabel then
 		shapeSpreadLabel.Text = "Spr:" .. tostring(state.shapeSpread) .. "°"
 	end
+end
+
+local function setShapeRunning(enabled: boolean, restoreOnStop: boolean?)
+	if enabled then
+		state.shapeSavedPan = state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO
+		state.shapeSavedTilt = state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO
+		state.shapePhase = 0
+		state.shapeRunning = true
+		refreshShapeUI()
+		applyShapeSample(0, true)
+	else
+		state.shapeRunning = false
+		state.shapePhase = 0
+		refreshShapeUI()
+		if restoreOnStop ~= false then
+			local univ = state.universe
+			local targets = getTargetFixtures()
+			restoreShapeBasePositions(univ, targets)
+		else
+			state.shapeSavedPan = nil
+			state.shapeSavedTilt = nil
+		end
+	end
+end
+
+local function stepShapeFrame(dt: number)
+	if not state.shapeRunning then
+		return
+	end
+
+	local dirSign = state.shapeReverse and -1 or 1
+	state.shapePhase += dt * state.shapeSpeed * math.pi * 2 * dirSign
+	if math.abs(state.shapePhase) > math.pi * 1000 then
+		state.shapePhase %= (math.pi * 2)
+	end
+
+	applyShapeSample(state.shapePhase, false)
 end
 
 RunService.Heartbeat:Connect(stepShapeFrame)
@@ -1055,7 +1102,7 @@ minBtn.MouseButton1Click:Connect(function()
 end)
 
 closeBtn.MouseButton1Click:Connect(function()
-	state.shapeRunning = false
+	setShapeRunning(false, false)
 	stopDimmerChase(false)
 	screenGui:Destroy()
 end)
@@ -1209,10 +1256,10 @@ local chaseSlowBtn = makeActionBtn(prefContent, UDim2.fromOffset(30, 32), UDim2.
 chaseSpeedLabel = makeInfoBox(prefContent, UDim2.fromOffset(126, 32), UDim2.fromOffset(196, 268), "0.12s (8.3Hz)", Color3.fromRGB(135, 220, 255), 10)
 local chaseFastBtn = makeActionBtn(prefContent, UDim2.fromOffset(30, 32), UDim2.fromOffset(328, 268), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
 
--- Shape Baris 1 (y = 306): SHAPE | Tipe | FWD/REV
-shapeToggleBtn = makeActionBtn(prefContent, UDim2.fromOffset(76, 32), UDim2.fromOffset(0, 306), Color3.fromRGB(52, 84, 148), "SHAPE", Color3.fromRGB(255, 255, 255), 10)
-shapeTypeBtn = makeActionBtn(prefContent, UDim2.fromOffset(142, 32), UDim2.fromOffset(82, 306), Color3.fromRGB(34, 44, 62), "Circle", Color3.fromRGB(165, 225, 255), 10)
-shapeDirBtn = makeActionBtn(prefContent, UDim2.fromOffset(128, 32), UDim2.fromOffset(230, 306), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
+-- Shape Baris 1 (y = 306): ON/OFF Shape | Tipe | FWD/REV
+shapeToggleBtn = makeActionBtn(prefContent, UDim2.fromOffset(84, 32), UDim2.fromOffset(0, 306), Color3.fromRGB(52, 84, 148), "OFF • SHAPE", Color3.fromRGB(255, 255, 255), 10)
+shapeTypeBtn = makeActionBtn(prefContent, UDim2.fromOffset(136, 32), UDim2.fromOffset(88, 306), Color3.fromRGB(34, 44, 62), "Circle", Color3.fromRGB(165, 225, 255), 10)
+shapeDirBtn = makeActionBtn(prefContent, UDim2.fromOffset(130, 32), UDim2.fromOffset(228, 306), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
 
 -- Shape Baris 2 (y = 344): Size (- / Size:40 / +) | Speed (- / 1.00x / +)
 local sizeMinusBtn = makeActionBtn(prefContent, UDim2.fromOffset(26, 32), UDim2.fromOffset(0, 344), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
@@ -1363,6 +1410,13 @@ end
 local function applyRatioToTargets(paramName: string, ratio: number)
 	local r = math.clamp(ratio, 0, 1)
 	state.paramRatios[paramName] = r
+	if state.shapeRunning then
+		if paramName == "Pan" then
+			state.shapeSavedPan = r
+		elseif paramName == "Tilt" then
+			state.shapeSavedTilt = r
+		end
+	end
 
 	local scaled = r * MAX_VALUE
 	local coarseVal = math.clamp(math.floor(scaled), MIN_VALUE, MAX_VALUE)
@@ -1481,7 +1535,7 @@ local function refreshGridAndLabels()
 end
 
 local function clearCurrentUniverseFixtures()
-	state.shapeRunning = false
+	setShapeRunning(false, false)
 	stopDimmerChase(false)
 	local univ = state.universe
 	ensureUniverse(univ)
@@ -1588,7 +1642,7 @@ addFixtureBtn.MouseButton1Click:Connect(function()
 end)
 
 univBtn.MouseButton1Click:Connect(function()
-	state.shapeRunning = false
+	setShapeRunning(false, true)
 	stopDimmerChase(true)
 	state.universe = (state.universe == 1) and 2 or 1
 	ensureUniverse(state.universe)
@@ -1662,10 +1716,9 @@ chaseFastBtn.MouseButton1Click:Connect(function()
 	refreshChaseUI()
 end)
 
--- Shape Controls: Size (default 40), Speed, Spread, Forward-Reverse
+-- Shape Controls: ON/OFF, Size (default 40), Speed, Spread, Forward-Reverse
 shapeToggleBtn.MouseButton1Click:Connect(function()
-	state.shapeRunning = not state.shapeRunning
-	refreshShapeUI()
+	setShapeRunning(not state.shapeRunning, true)
 end)
 
 shapeTypeBtn.MouseButton1Click:Connect(function()
