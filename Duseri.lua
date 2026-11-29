@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Main + Preferensi + Reel 2 + Save Modal
+-- DMX Controller UI (380x400) - Maain + Preferensi + Reel 2 + Save Modal
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
