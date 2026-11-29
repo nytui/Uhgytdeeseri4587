@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (380x400) - Save Pre-Shape Pan/Tilt on ON & Restore on OFF + Chase
+-- DMX Controller UI (380x400) - Smooth Shape Motion + Clean Restore on OFF + Chase
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -14,7 +14,7 @@ local parentGui = (gethui and gethui()) or player:WaitForChild("PlayerGui")
 local MAX_CHANNELS = 512
 local MIN_VALUE = 0
 local MAX_VALUE = 255
-local SEND_THROTTLE = 0.02
+local SEND_THROTTLE = 0.015
 local MAX_PATCH_COUNT = 32
 local PAN_MAX_DEG = 540
 local TILT_MAX_DEG = 270
@@ -277,6 +277,7 @@ local state = {
 	shapePhase = 0,
 	shapeSavedPan = nil :: number?,
 	shapeSavedTilt = nil :: number?,
+	shapeAccum = 0,
 }
 
 local function ensureUniverse(univ: number)
@@ -741,8 +742,12 @@ local function restoreShapeBasePositions(univ: number, targets: { PatchedItem })
 	state.paramRatios.TiltFine = tiltFine / MAX_VALUE
 
 	for _, item in ipairs(targets) do
-		write16BitParam(univ, item, "Pan", "PanFine", basePan, true)
-		write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt, true)
+		if type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number" then
+			write16BitParam(univ, item, "Pan", "PanFine", basePan, true)
+		end
+		if type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number" then
+			write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt, true)
+		end
 	end
 end
 
@@ -752,14 +757,14 @@ local function applyShapeSample(theta: number, bypassThrottle: boolean?)
 	local dirSign = state.shapeReverse and -1 or 1
 	local spreadRad = math.rad(state.shapeSpread) * dirSign
 
-	local basePan = state.shapeSavedPan or state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO
-	local baseTilt = state.shapeSavedTilt or state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO
+	local basePan = math.clamp(state.shapeSavedPan or state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO, 0, 1)
+	local baseTilt = math.clamp(state.shapeSavedTilt or state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO, 0, 1)
 	local univ = state.universe
 	local targets = getTargetFixtures()
 
 	for i, item in ipairs(targets) do
-		local hasPan = type(item.Profile.Pan) == "number"
-		local hasTilt = type(item.Profile.Tilt) == "number"
+		local hasPan = type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number"
+		local hasTilt = type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number"
 		if hasPan or hasTilt then
 			local fixtureTheta = theta + ((i - 1) * spreadRad)
 			local dPan, dTilt = evaluateShapeOffsets(shapeName, fixtureTheta, halfAmp)
@@ -803,12 +808,14 @@ local function setShapeRunning(enabled: boolean, restoreOnStop: boolean?)
 		state.shapeSavedPan = state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO
 		state.shapeSavedTilt = state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO
 		state.shapePhase = 0
+		state.shapeAccum = 0
 		state.shapeRunning = true
 		refreshShapeUI()
 		applyShapeSample(0, true)
 	else
 		state.shapeRunning = false
 		state.shapePhase = 0
+		state.shapeAccum = 0
 		refreshShapeUI()
 		if restoreOnStop ~= false then
 			local univ = state.universe
@@ -832,7 +839,13 @@ local function stepShapeFrame(dt: number)
 		state.shapePhase %= (math.pi * 2)
 	end
 
-	applyShapeSample(state.shapePhase, false)
+	state.shapeAccum += dt
+	if state.shapeAccum < 0.03 then
+		return
+	end
+	state.shapeAccum = 0
+
+	applyShapeSample(state.shapePhase, true)
 end
 
 RunService.Heartbeat:Connect(stepShapeFrame)
@@ -1127,7 +1140,7 @@ do
 	end)
 
 	UserInputService.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
 			local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
 			mainFrame.Position = UDim2.new(
 				startPos.X.Scale,
@@ -1410,13 +1423,6 @@ end
 local function applyRatioToTargets(paramName: string, ratio: number)
 	local r = math.clamp(ratio, 0, 1)
 	state.paramRatios[paramName] = r
-	if state.shapeRunning then
-		if paramName == "Pan" then
-			state.shapeSavedPan = r
-		elseif paramName == "Tilt" then
-			state.shapeSavedTilt = r
-		end
-	end
 
 	local scaled = r * MAX_VALUE
 	local coarseVal = math.clamp(math.floor(scaled), MIN_VALUE, MAX_VALUE)
@@ -1426,15 +1432,15 @@ local function applyRatioToTargets(paramName: string, ratio: number)
 	for _, item in ipairs(targets) do
 		local offset = item.Profile[paramName]
 		if type(offset) == "number" then
-			sendChannelValue(state.universe, item.Address + offset, coarseVal, false)
+			sendChannelValue(state.universe, item.Address + offset, coarseVal, true)
 		end
 
 		if paramName == "Pan" and type(item.Profile.PanFine) == "number" then
 			state.paramRatios.PanFine = fineVal / MAX_VALUE
-			sendChannelValue(state.universe, item.Address + item.Profile.PanFine, fineVal, false)
+			sendChannelValue(state.universe, item.Address + item.Profile.PanFine, fineVal, true)
 		elseif paramName == "Tilt" and type(item.Profile.TiltFine) == "number" then
 			state.paramRatios.TiltFine = fineVal / MAX_VALUE
-			sendChannelValue(state.universe, item.Address + item.Profile.TiltFine, fineVal, false)
+			sendChannelValue(state.universe, item.Address + item.Profile.TiltFine, fineVal, true)
 		end
 	end
 
