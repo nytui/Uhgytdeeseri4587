@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (380x400) - Shape (Size, Speed, Spread, Forward-Reverse) + Chase + Full Scrollable
+-- DMX Controller UI (380x400) - Base Pan 170 / Base Tilt 128 (Tilt Down=Front, Up=Back) + Shape + Chase
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -141,7 +141,7 @@ local DEVICE_PROFILES: { [string]: { [string]: any } } = {
 }
 
 local DEVICE_PARAM_ORDER: { [string]: { string } } = {
-	["ClaraS14"] = { "Dimmer", "Shutter", "Pan", "PanFine", "Tilt", "TiltFine", "Color", "Gobo", "Prism", "PrismRot", "Focus" },
+	["ClaraS14"] = { "Dimmer", "Shutter", "Pan", "PanFine", "Tilt", "TiltFine", "Focus", "Color", "Gobo", "Prism", "PrismRot" },
 	["Wallwasher_24X3W"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "Effect", "Effect2", "Speed" },
 	["StrobeBar_192_Segment"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "Effect", "Effect2", "Speed" },
 	["STROBE_1000W"] = { "Dimmer", "Effect", "Speed", "Color" },
@@ -151,7 +151,7 @@ local DEVICE_PARAM_ORDER: { [string]: { string } } = {
 
 local PARAM_META: { [string]: { label: string, kind: string } } = {
 	Dimmer = { label = "Dimmer", kind = "percent" },
-	Shutter = { label = "Strobe", kind = "dmx" },
+	Shutter = { label = "Shutter", kind = "dmx" },
 	Red = { label = "Warna R", kind = "dmx" },
 	Green = { label = "Warna G", kind = "dmx" },
 	Blue = { label = "Warna B", kind = "dmx" },
@@ -245,9 +245,9 @@ local state = {
 		Effect = 0,
 		Effect2 = 0,
 		Speed = 0,
-		Pan = 0.5,
+		Pan = 170 / 255,
 		PanFine = 0,
-		Tilt = 43 / 255,
+		Tilt = 128 / 255,
 		TiltFine = 0,
 		Color = 0,
 		Gobo = 0,
@@ -261,17 +261,17 @@ local state = {
 	-- Universal Dimmer Chase state
 	chaseRunning = false,
 	chaseSession = 0,
-	chaseModeIdx = 1, -- 1: Chase, 2: Conv, 3: Counter
+	chaseModeIdx = 1,
 	chaseStepDelay = 0.12,
 	chasePeakDimmer = 255,
 	chaseThread = nil :: thread?,
 	-- Shape Generator state: Size (default 40), Speed, Spread, Forward-Reverse
 	shapeRunning = false,
-	shapeTypeIdx = 1,   -- 1: Circle, 2: Figure8, 3: Wave, 4: Sweep
-	shapeSize = 40,     -- Pearl 1024B default Size = 40 (0..255)
-	shapeSpeed = 1.00,  -- 0.25x .. 4.00x
-	shapeSpread = 45,   -- 0 .. 180 deg
-	shapeReverse = false, -- false = FWD, true = REV
+	shapeTypeIdx = 1,
+	shapeSize = 40,
+	shapeSpeed = 1.00,
+	shapeSpread = 45,
+	shapeReverse = false,
 	shapePhase = 0,
 }
 
@@ -287,22 +287,66 @@ end
 ensureUniverse(1)
 ensureUniverse(2)
 
+local function sendChannelValue(univ: number, channel: number, rawVal: number, bypassThrottle: boolean?)
+	if channel < 1 or channel > MAX_CHANNELS then
+		return
+	end
+
+	local val = math.clamp(math.floor(rawVal + 0.5), MIN_VALUE, MAX_VALUE)
+	ensureUniverse(univ)
+	buffer.writeu8(state.univBuffers[univ], channel - 1, val)
+
+	local key = tostring(univ) .. ":" .. tostring(channel)
+	local now = os.clock()
+	local lastT = state.lastSendTime[key] or 0
+	local lastV = state.lastSentVal[key]
+
+	if not bypassThrottle then
+		if lastV == val then
+			return
+		end
+		if (now - lastT) < SEND_THROTTLE then
+			return
+		end
+	end
+
+	state.lastSendTime[key] = now
+	state.lastSentVal[key] = val
+
+	if not udpRemote then
+		udpRemote, remoteSrc = findUdpDmxRemote()
+	end
+
+	if udpRemote then
+		local buf = buffer.create(3)
+		buffer.writeu16(buf, 0, channel)
+		buffer.writeu8(buf, 2, val)
+		pcall(function()
+			udpRemote:FireServer(buf)
+		end)
+	end
+end
+
+local function applyCurrentRatiosToItem(univ: number, item: PatchedItem, bypassThrottle: boolean?)
+	local prof = item.Profile
+	for key, offset in pairs(prof) do
+		if key ~= "Group" and key ~= "Span" and type(offset) == "number" then
+			local ch = item.Address + offset
+			if ch >= 1 and ch <= MAX_CHANNELS then
+				local ratio = state.paramRatios[key] or 0
+				local val = math.clamp(math.floor(ratio * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
+				sendChannelValue(univ, ch, val, bypassThrottle)
+			end
+		end
+	end
+end
+
 local function rebuildAllUniverses()
 	for univ, buf in pairs(state.univBuffers) do
 		buffer.fill(buf, 0, 0, MAX_CHANNELS)
 		local list = state.patchedByUniv[univ] or {}
 		for _, item in ipairs(list) do
-			local prof = item.Profile
-			for key, offset in pairs(prof) do
-				if key ~= "Group" and key ~= "Span" and type(offset) == "number" then
-					local ch = item.Address + offset
-					if ch >= 1 and ch <= MAX_CHANNELS then
-						local ratio = state.paramRatios[key] or 0
-						local val = math.clamp(math.floor(ratio * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
-						buffer.writeu8(buf, ch - 1, val)
-					end
-				end
-			end
+			applyCurrentRatiosToItem(univ, item, false)
 		end
 	end
 end
@@ -385,6 +429,7 @@ local function patchDevicesBatch(devType: string, count: number)
 		}
 		table.insert(list, item)
 		table.insert(newlyAdded, item)
+		applyCurrentRatiosToItem(univ, item, true)
 	end
 
 	state.universe = activeUniv
@@ -396,48 +441,6 @@ local function patchDevicesBatch(devType: string, count: number)
 	end
 	if #newlyAdded > 0 then
 		state.activeBoxIndex = newlyAdded[#newlyAdded].Index
-	end
-
-	rebuildAllUniverses()
-end
-
-local function sendChannelValue(univ: number, channel: number, rawVal: number, bypassThrottle: boolean?)
-	if channel < 1 or channel > MAX_CHANNELS then
-		return
-	end
-
-	local val = math.clamp(math.floor(rawVal + 0.5), MIN_VALUE, MAX_VALUE)
-	ensureUniverse(univ)
-	buffer.writeu8(state.univBuffers[univ], channel - 1, val)
-
-	local key = tostring(univ) .. ":" .. tostring(channel)
-	local now = os.clock()
-	local lastT = state.lastSendTime[key] or 0
-	local lastV = state.lastSentVal[key]
-
-	if not bypassThrottle then
-		if lastV == val then
-			return
-		end
-		if (now - lastT) < SEND_THROTTLE then
-			return
-		end
-	end
-
-	state.lastSendTime[key] = now
-	state.lastSentVal[key] = val
-
-	if not udpRemote then
-		udpRemote, remoteSrc = findUdpDmxRemote()
-	end
-
-	if udpRemote then
-		local buf = buffer.create(3)
-		buffer.writeu16(buf, 0, channel)
-		buffer.writeu8(buf, 2, val)
-		pcall(function()
-			udpRemote:FireServer(buf)
-		end)
 	end
 end
 
@@ -739,8 +742,8 @@ local function stepShapeFrame(dt: number)
 	local halfAmp = getPearlHalfAmplitudeRatio()
 	local spreadRad = math.rad(state.shapeSpread) * dirSign
 
-	local basePan = state.paramRatios.Pan or 0.5
-	local baseTilt = state.paramRatios.Tilt or (43 / 255)
+	local basePan = state.paramRatios.Pan or (170 / 255)
+	local baseTilt = state.paramRatios.Tilt or (128 / 255)
 	local univ = state.universe
 	local targets = getTargetFixtures()
 
@@ -1502,14 +1505,10 @@ end
 local function triggerBlackout()
 	stopDimmerChase(false)
 	state.paramRatios.Dimmer = 0
-	state.paramRatios.Shutter = 0
 	local list = state.patchedByUniv[state.universe] or {}
 	for _, item in ipairs(list) do
 		if type(item.Profile.Dimmer) == "number" then
 			sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, 0, true)
-		end
-		if type(item.Profile.Shutter) == "number" then
-			sendChannelValue(state.universe, item.Address + item.Profile.Shutter, 0, true)
 		end
 	end
 	syncParamAndFader()
@@ -1551,7 +1550,7 @@ do
 	end)
 
 	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
 			sliding = false
 		end
 	end)
