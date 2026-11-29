@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (380x400) - Main + Preferensi + Reel 2
+-- DMX Controller UI (380x400) - Main + Preferensi + Reel 2 + Save Modal
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -23,6 +23,24 @@ local DEFAULT_BASE_TILT_RATIO = 128 / 255
 local CUE_SLOT_COUNT = 6
 local CHASE_SLOT_COUNT = 5
 local STANDBY_SLOT_COUNT = 4
+
+local SAVE_TARGET_OPTIONS = {
+	{ kind = "CUE", slot = 1, code = "C1", fallback = "Cue 1" },
+	{ kind = "CUE", slot = 2, code = "C2", fallback = "Cue 2" },
+	{ kind = "CUE", slot = 3, code = "C3", fallback = "Cue 3" },
+	{ kind = "CUE", slot = 4, code = "C4", fallback = "Cue 4" },
+	{ kind = "CUE", slot = 5, code = "C5", fallback = "Cue 5" },
+	{ kind = "CUE", slot = 6, code = "C6", fallback = "Cue 6" },
+	{ kind = "CHASE", slot = 1, code = "CS1", fallback = "CS1" },
+	{ kind = "CHASE", slot = 2, code = "CS2", fallback = "CS2" },
+	{ kind = "CHASE", slot = 3, code = "CS3", fallback = "CS3" },
+	{ kind = "CHASE", slot = 4, code = "CS4", fallback = "CS4" },
+	{ kind = "CHASE", slot = 5, code = "CS5", fallback = "CS5" },
+	{ kind = "STANDBY", slot = 1, code = "SBY 1", fallback = "SBY 1" },
+	{ kind = "STANDBY", slot = 2, code = "SBY 2", fallback = "SBY 2" },
+	{ kind = "STANDBY", slot = 3, code = "SBY 3", fallback = "SBY 3" },
+	{ kind = "STANDBY", slot = 4, code = "SBY 4", fallback = "SBY 4" },
+}
 
 local function isDmxRemote(obj: Instance): boolean
 	return obj:IsA("RemoteEvent") or obj:IsA("UnreliableRemoteEvent")
@@ -297,6 +315,8 @@ local state = {
 	shapeSlotsByUniv = {} :: { [number]: { [number]: FixtureShapeSlot } },
 	shapeAccum = 0,
 	saveArmed = false,
+	saveModalOpen = false,
+	saveOptionIdx = 1,
 	saveNameDraft = "",
 	lastActionLabel = "Ready",
 	activeCueSlot = nil :: number?,
@@ -545,6 +565,12 @@ local saveArmBtn: TextButton
 local saveCancelBtn: TextButton
 local saveNameBox: TextBox
 local bruteBtn: TextButton
+
+local saveModalOverlay: Frame
+local saveKindCycleBtn: TextButton
+local saveModalNameBox: TextBox
+local saveModalConfirmBtn: TextButton
+local saveModalCancelBtn: TextButton
 
 local cueSlotBtns: { [number]: TextButton } = {}
 local chaseSlotBtns: { [number]: TextButton } = {}
@@ -1000,8 +1026,49 @@ local function applyChasePreset(preset: ChasePresetSlot, activateNow: boolean)
 	if activateNow then startDimmerChase(preset.pulseMode) end
 end
 
+local refreshMainSlotsUI: () -> ()
+
+local function syncSaveNameBoxes(text: string)
+	state.saveNameDraft = text
+	if saveNameBox and saveNameBox.Text ~= text then
+		saveNameBox.Text = text
+	end
+	if saveModalNameBox and saveModalNameBox.Text ~= text then
+		saveModalNameBox.Text = text
+	end
+end
+
+local function refreshSaveModalUI()
+	local opt = SAVE_TARGET_OPTIONS[state.saveOptionIdx] or SAVE_TARGET_OPTIONS[1]
+	if saveKindCycleBtn then
+		saveKindCycleBtn.Text = opt.code .. "  ▾"
+	end
+	if saveModalOverlay then
+		saveModalOverlay.Visible = state.saveModalOpen
+	end
+end
+
+local function setSaveModalOpen(open: boolean)
+	state.saveModalOpen = open
+	if open then
+		state.saveArmed = false
+		if saveArmBtn then
+			saveArmBtn.Text = "SAVE"
+			saveArmBtn.BackgroundColor3 = Color3.fromRGB(42, 120, 82)
+		end
+		if saveCancelBtn then saveCancelBtn.Visible = false end
+		syncSaveNameBoxes(state.saveNameDraft)
+	end
+	refreshSaveModalUI()
+	setLiveStatus(state.lastActionLabel)
+end
+
 local function setSaveArmed(armed: boolean)
 	state.saveArmed = armed
+	if armed then
+		state.saveModalOpen = false
+		refreshSaveModalUI()
+	end
 	if saveArmBtn then
 		saveArmBtn.Text = armed and "ARMED: PILIH SLOT" or "SAVE"
 		saveArmBtn.BackgroundColor3 = armed and Color3.fromRGB(210, 120, 32) or Color3.fromRGB(42, 120, 82)
@@ -1010,7 +1077,37 @@ local function setSaveArmed(armed: boolean)
 	setLiveStatus(state.lastActionLabel)
 end
 
-local refreshMainSlotsUI: () -> ()
+local function saveToSpecificOption(optIdx: number, rawName: string)
+	local opt = SAVE_TARGET_OPTIONS[optIdx] or SAVE_TARGET_OPTIONS[1]
+	local univ = state.universe
+	ensureUniverse(univ)
+	local label = resolveSaveLabel(rawName, opt.fallback)
+
+	if opt.kind == "CUE" then
+		state.cueSlotsByUniv[univ][opt.slot] = captureSceneSnapshot(univ, "CUE", label)
+		state.activeCueSlot = opt.slot
+		setLiveStatus("Saved " .. opt.code .. " (" .. label .. ")")
+	elseif opt.kind == "CHASE" then
+		state.chaseSlotsByUniv[univ][opt.slot] = captureChasePreset(label)
+		state.activeChaseSlot = opt.slot
+		setLiveStatus("Saved " .. opt.code .. " (" .. label .. ")")
+	elseif opt.kind == "STANDBY" then
+		state.standbySlotsByUniv[univ][opt.slot] = captureSceneSnapshot(univ, "STANDBY", label)
+		state.activeStandbySlot = opt.slot
+		setLiveStatus("Saved " .. opt.code .. " (" .. label .. ")")
+	end
+
+	syncSaveNameBoxes("")
+	state.saveArmed = false
+	state.saveModalOpen = false
+	if saveArmBtn then
+		saveArmBtn.Text = "SAVE"
+		saveArmBtn.BackgroundColor3 = Color3.fromRGB(42, 120, 82)
+	end
+	if saveCancelBtn then saveCancelBtn.Visible = false end
+	refreshSaveModalUI()
+	refreshMainSlotsUI()
+end
 
 local function handleCueSlotTap(slotIdx: number)
 	local univ = state.universe
@@ -1021,6 +1118,7 @@ local function handleCueSlotTap(slotIdx: number)
 		local label = resolveSaveLabel(state.saveNameDraft, "Cue " .. tostring(slotIdx))
 		state.cueSlotsByUniv[univ][slotIdx] = captureSceneSnapshot(univ, "CUE", label)
 		state.activeCueSlot = slotIdx
+		syncSaveNameBoxes("")
 		setSaveArmed(false)
 		setLiveStatus("Saved C" .. tostring(slotIdx) .. " (" .. label .. ")")
 		refreshMainSlotsUI()
@@ -1042,6 +1140,7 @@ local function handleChaseSlotTap(slotIdx: number)
 		local label = resolveSaveLabel(state.saveNameDraft, "CS" .. tostring(slotIdx))
 		state.chaseSlotsByUniv[univ][slotIdx] = captureChasePreset(label)
 		state.activeChaseSlot = slotIdx
+		syncSaveNameBoxes("")
 		setSaveArmed(false)
 		setLiveStatus("Saved CS" .. tostring(slotIdx) .. " (" .. label .. ")")
 		refreshMainSlotsUI()
@@ -1063,6 +1162,7 @@ local function handleStandbySlotTap(slotIdx: number)
 		local label = resolveSaveLabel(state.saveNameDraft, "SBY " .. tostring(slotIdx))
 		state.standbySlotsByUniv[univ][slotIdx] = captureSceneSnapshot(univ, "STANDBY", label)
 		state.activeStandbySlot = slotIdx
+		syncSaveNameBoxes("")
 		setSaveArmed(false)
 		setLiveStatus("Saved SBY" .. tostring(slotIdx) .. " (" .. label .. ")")
 		refreshMainSlotsUI()
@@ -1716,20 +1816,154 @@ saveCancelBtn = makeActionBtn(prefScrollFrame, UDim2.fromOffset(56, 30), UDim2.f
 saveCancelBtn.Visible = false
 
 saveNameBox:GetPropertyChangedSignal("Text"):Connect(function()
-	state.saveNameDraft = saveNameBox.Text
+	syncSaveNameBoxes(saveNameBox.Text)
 end)
 saveNameBox.FocusLost:Connect(function()
-	state.saveNameDraft = saveNameBox.Text
+	syncSaveNameBoxes(saveNameBox.Text)
 end)
 
 saveArmBtn.MouseButton1Click:Connect(function()
-	state.saveNameDraft = saveNameBox.Text
-	setSaveArmed(not state.saveArmed)
-	if state.saveArmed then snapToPage(0) end
+	syncSaveNameBoxes(saveNameBox.Text)
+	setSaveModalOpen(not state.saveModalOpen)
 end)
 
 saveCancelBtn.MouseButton1Click:Connect(function()
 	setSaveArmed(false)
+end)
+
+--// SAVE MODAL POPUP (Tema UI + Struktur Desain)
+saveModalOverlay = Instance.new("Frame")
+saveModalOverlay.Name = "SaveModalOverlay"
+saveModalOverlay.Size = UDim2.new(1, 0, 1, 0)
+saveModalOverlay.Position = UDim2.fromOffset(0, 0)
+saveModalOverlay.BackgroundColor3 = Color3.fromRGB(8, 10, 15)
+saveModalOverlay.BackgroundTransparency = 0.35
+saveModalOverlay.BorderSizePixel = 0
+saveModalOverlay.Active = true
+saveModalOverlay.Visible = false
+saveModalOverlay.ZIndex = 20
+saveModalOverlay.Parent = mainFrame
+Instance.new("UICorner", saveModalOverlay).CornerRadius = UDim.new(0, 10)
+
+local saveCard = Instance.new("Frame")
+saveCard.Name = "SaveCard"
+saveCard.Size = UDim2.fromOffset(316, 138)
+saveCard.Position = UDim2.new(0.5, -158, 0.5, -69)
+saveCard.BackgroundColor3 = Color3.fromRGB(20, 25, 35)
+saveCard.BorderSizePixel = 0
+saveCard.Active = true
+saveCard.ZIndex = 21
+saveCard.Parent = saveModalOverlay
+Instance.new("UICorner", saveCard).CornerRadius = UDim.new(0, 10)
+
+local saveCardStroke = Instance.new("UIStroke")
+saveCardStroke.Color = Color3.fromRGB(64, 118, 198)
+saveCardStroke.Thickness = 1.2
+saveCardStroke.Parent = saveCard
+
+local kindRowLbl = Instance.new("TextLabel")
+kindRowLbl.Size = UDim2.fromOffset(132, 28)
+kindRowLbl.Position = UDim2.fromOffset(14, 14)
+kindRowLbl.BackgroundTransparency = 1
+kindRowLbl.Active = false
+kindRowLbl.ZIndex = 22
+kindRowLbl.Text = "Jenis yang di save"
+kindRowLbl.TextColor3 = Color3.fromRGB(220, 232, 250)
+kindRowLbl.Font = Enum.Font.GothamBold
+kindRowLbl.TextSize = 11
+kindRowLbl.TextXAlignment = Enum.TextXAlignment.Left
+kindRowLbl.Parent = saveCard
+
+saveKindCycleBtn = makeActionBtn(
+	saveCard,
+	UDim2.fromOffset(146, 28),
+	UDim2.fromOffset(156, 14),
+	Color3.fromRGB(32, 41, 56),
+	"C1  ▾",
+	Color3.fromRGB(145, 220, 255),
+	11
+)
+saveKindCycleBtn.ZIndex = 22
+local kindBtnStroke = Instance.new("UIStroke")
+kindBtnStroke.Color = Color3.fromRGB(58, 72, 98)
+kindBtnStroke.Thickness = 1
+kindBtnStroke.Parent = saveKindCycleBtn
+
+local nameRowLbl = Instance.new("TextLabel")
+nameRowLbl.Size = UDim2.fromOffset(58, 28)
+nameRowLbl.Position = UDim2.fromOffset(14, 50)
+nameRowLbl.BackgroundTransparency = 1
+nameRowLbl.Active = false
+nameRowLbl.ZIndex = 22
+nameRowLbl.Text = "nama"
+nameRowLbl.TextColor3 = Color3.fromRGB(220, 232, 250)
+nameRowLbl.Font = Enum.Font.GothamBold
+nameRowLbl.TextSize = 11
+nameRowLbl.TextXAlignment = Enum.TextXAlignment.Left
+nameRowLbl.Parent = saveCard
+
+saveModalNameBox = Instance.new("TextBox")
+saveModalNameBox.Size = UDim2.fromOffset(224, 28)
+saveModalNameBox.Position = UDim2.fromOffset(78, 50)
+saveModalNameBox.BackgroundColor3 = Color3.fromRGB(28, 34, 46)
+saveModalNameBox.BorderSizePixel = 0
+saveModalNameBox.ClearTextOnFocus = false
+saveModalNameBox.PlaceholderText = "nama"
+saveModalNameBox.PlaceholderColor3 = Color3.fromRGB(130, 146, 172)
+saveModalNameBox.Text = ""
+saveModalNameBox.TextColor3 = Color3.fromRGB(245, 249, 255)
+saveModalNameBox.Font = Enum.Font.GothamMedium
+saveModalNameBox.TextSize = 11
+saveModalNameBox.TextXAlignment = Enum.TextXAlignment.Left
+saveModalNameBox.Active = true
+saveModalNameBox.ZIndex = 22
+saveModalNameBox.Parent = saveCard
+Instance.new("UICorner", saveModalNameBox).CornerRadius = UDim.new(0, 6)
+local modalNamePad = Instance.new("UIPadding", saveModalNameBox)
+modalNamePad.PaddingLeft = UDim.new(0, 8)
+modalNamePad.PaddingRight = UDim.new(0, 8)
+
+saveModalCancelBtn = makeActionBtn(
+	saveCard,
+	UDim2.fromOffset(72, 28),
+	UDim2.fromOffset(146, 94),
+	Color3.fromRGB(48, 55, 70),
+	"Batal",
+	Color3.fromRGB(220, 228, 242),
+	10
+)
+saveModalCancelBtn.ZIndex = 22
+
+saveModalConfirmBtn = makeActionBtn(
+	saveCard,
+	UDim2.fromOffset(76, 28),
+	UDim2.fromOffset(226, 94),
+	Color3.fromRGB(42, 130, 88),
+	"Save",
+	Color3.fromRGB(255, 255, 255),
+	11
+)
+saveModalConfirmBtn.ZIndex = 22
+
+saveKindCycleBtn.MouseButton1Click:Connect(function()
+	state.saveOptionIdx = (state.saveOptionIdx % #SAVE_TARGET_OPTIONS) + 1
+	refreshSaveModalUI()
+end)
+
+saveModalNameBox:GetPropertyChangedSignal("Text"):Connect(function()
+	syncSaveNameBoxes(saveModalNameBox.Text)
+end)
+saveModalNameBox.FocusLost:Connect(function()
+	syncSaveNameBoxes(saveModalNameBox.Text)
+end)
+
+saveModalCancelBtn.MouseButton1Click:Connect(function()
+	setSaveModalOpen(false)
+end)
+
+saveModalConfirmBtn.MouseButton1Click:Connect(function()
+	saveToSpecificOption(state.saveOptionIdx, saveModalNameBox.Text)
+	snapToPage(0)
 end)
 
 local zeroBtn = makeActionBtn(prefScrollFrame, UDim2.fromOffset(66, 30), UDim2.fromOffset(0, 268), Color3.fromRGB(48, 34, 38), "Zero", Color3.fromRGB(255, 165, 175), 10)
@@ -2300,5 +2534,6 @@ blackoutBtn.MouseButton1Click:Connect(triggerBlackout)
 masterFullBtn.MouseButton1Click:Connect(triggerAllDim255)
 clearAllBtn.MouseButton1Click:Connect(function() clearCurrentUniverseFixtures() end)
 
+refreshSaveModalUI()
 snapToPage(0)
 refreshGridAndLabels()
