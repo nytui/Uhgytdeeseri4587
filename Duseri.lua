@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (380x400) - Main + Preferensi + Reel 2 + Save Modal
+-- DMX Controller UI (380x400) - Maain + Preferensi + Reel 2 + Save Modal
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1721,20 +1721,23 @@ closeBtn.MouseButton1Click:Connect(function()
 	screenGui:Destroy()
 end)
 
---// Window Drag & Fader Slide
+--// Window Drag & Fader Slide State
 local draggingWindow = false
 local slidingFader = false
+local activeDragInput: InputObject? = nil
+local activeFaderInput: InputObject? = nil
 local dragStart = Vector2.zero
 local startPos = UDim2.new()
 
-header.InputBegan:Connect(function(input)
-	if slidingFader then return end
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
-		draggingWindow = true
-		dragStart = Vector2.new(input.Position.X, input.Position.Y)
-		startPos = mainFrame.Position
-	end
-end)
+local function isPointerBegin(input: InputObject): boolean
+	return input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function isPointerMove(input: InputObject): boolean
+	return input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch
+end
 
 --// PAGE 0: MAIN
 mainStatusLabel = Instance.new("TextLabel")
@@ -1863,13 +1866,13 @@ holdOffBtn.MouseButton1Click:Connect(function() triggerStandbyHold(false) end)
 holdOnBtn.MouseButton1Click:Connect(function() triggerStandbyHold(true) end)
 
 bruteBtn.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
+	if isPointerBegin(input) then
 		startMiniBrute()
 	end
 end)
 
 bruteBtn.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
+	if isPointerBegin(input) then
 		releaseMiniBrute()
 	end
 end)
@@ -2551,43 +2554,92 @@ local function triggerAllDim255()
 	syncParamAndFader()
 end
 
+--// Drag Window (Header) + Geser Fader (faderHitBtn)
 do
-	local function updateFromX(posX: number)
+	local function applyWindowDelta(pos: Vector3)
+		local delta = Vector2.new(pos.X, pos.Y) - dragStart
+		mainFrame.Position = UDim2.new(
+			startPos.X.Scale, startPos.X.Offset + delta.X,
+			startPos.Y.Scale, startPos.Y.Offset + delta.Y
+		)
+	end
+
+	local function updateFaderFromX(posX: number)
 		local absPos = faderTrack.AbsolutePosition.X
 		local absSize = math.max(1, faderTrack.AbsoluteSize.X)
 		local ratio = math.clamp((posX - absPos) / absSize, 0, 1)
 		applyRatioToTargets(state.activeParam, ratio)
 	end
 
-	faderHitBtn.InputBegan:Connect(function(input)
-		if draggingWindow then return end
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
-			slidingFader = true
-			prefScrollFrame.ScrollingEnabled = false
-			updateFromX(input.Position.X)
+	local function stopWindowDrag()
+		draggingWindow = false
+		activeDragInput = nil
+	end
+
+	local function stopFaderSlide()
+		if slidingFader then
+			slidingFader = false
+			activeFaderInput = nil
+			prefScrollFrame.ScrollingEnabled = true
+		end
+	end
+
+	header.InputBegan:Connect(function(input)
+		if slidingFader or not isPointerBegin(input) then return end
+		draggingWindow = true
+		activeDragInput = input
+		dragStart = Vector2.new(input.Position.X, input.Position.Y)
+		startPos = mainFrame.Position
+
+		input.Changed:Connect(function()
+			if draggingWindow and activeDragInput == input and input.UserInputState == Enum.UserInputState.Change then
+				applyWindowDelta(input.Position)
+			end
+		end)
+	end)
+
+	header.InputEnded:Connect(function(input)
+		if activeDragInput == input then
+			stopWindowDrag()
 		end
 	end)
 
-	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
-			if slidingFader then
-				slidingFader = false
-				prefScrollFrame.ScrollingEnabled = true
+	faderHitBtn.InputBegan:Connect(function(input)
+		if draggingWindow or not isPointerBegin(input) then return end
+		slidingFader = true
+		activeFaderInput = input
+		prefScrollFrame.ScrollingEnabled = false
+		updateFaderFromX(input.Position.X)
+
+		input.Changed:Connect(function()
+			if slidingFader and activeFaderInput == input and input.UserInputState == Enum.UserInputState.Change then
+				updateFaderFromX(input.Position.X)
 			end
-			draggingWindow = false
+		end)
+	end)
+
+	faderHitBtn.InputEnded:Connect(function(input)
+		if activeFaderInput == input then
+			stopFaderSlide()
 		end
 	end)
 
 	UserInputService.InputChanged:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			if slidingFader then
-				updateFromX(input.Position.X)
-			elseif draggingWindow then
-				local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
-				mainFrame.Position = UDim2.new(
-					startPos.X.Scale, startPos.X.Offset + delta.X,
-					startPos.Y.Scale, startPos.Y.Offset + delta.Y
-				)
+		if not isPointerMove(input) then return end
+		if slidingFader then
+			updateFaderFromX(input.Position.X)
+		elseif draggingWindow then
+			applyWindowDelta(input.Position)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if isPointerBegin(input) then
+			if activeFaderInput == input or slidingFader then
+				stopFaderSlide()
+			end
+			if activeDragInput == input or draggingWindow then
+				stopWindowDrag()
 			end
 		end
 	end)
