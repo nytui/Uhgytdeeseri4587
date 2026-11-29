@@ -1,9 +1,8 @@
--- DMX Controller UI (380x400) - Fix Drag Window + Semua Fader + Spread di Bawah Shape
+-- DMX Controller UI (380x400) - Fix Geser UI & Fader (Object InputChanged/InputEnded)
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
-local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
@@ -1000,7 +999,7 @@ do
 	local pPill = mBtn(pPref, UDim2.fromOffset(274, 30), UDim2.fromOffset(42, 152), Color3.fromRGB(28, 34, 46), "Dimmer", Color3.fromRGB(130, 215, 255), 11)
 	local pNext = mBtn(pPref, UDim2.fromOffset(34, 30), UDim2.fromOffset(320, 152), Color3.fromRGB(32, 38, 50), "▷", Color3.fromRGB(230, 238, 250), 12)
 
-	-- Fader Utama (langsung Active = true di fTrack)
+	-- Fader Utama
 	local fTrack = Instance.new("Frame")
 	fTrack.Size = UDim2.fromOffset(BODY_W - 6, 38); fTrack.Position = UDim2.fromOffset(0, 188)
 	fTrack.BackgroundColor3 = Color3.fromRGB(25, 30, 41); fTrack.BorderSizePixel = 0; fTrack.Active = true; fTrack.ZIndex = 6; fTrack.Parent = pPref
@@ -1092,7 +1091,7 @@ do
 	local srPls = mBtn(pPref, UDim2.fromOffset(26, 32), UDim2.fromOffset(146, 418), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
 	local boPref = mBtn(pPref, UDim2.fromOffset(172, 32), UDim2.fromOffset(178, 418), Color3.fromRGB(135, 34, 42), "Blackout", Color3.fromRGB(255, 255, 255), 10)
 
-	-- Fader Spread di bagian bawah menu Shape (langsung Active = true di sprTrack)
+	-- Fader Spread di bagian bawah menu Shape
 	local sprTrack = Instance.new("Frame")
 	sprTrack.Size = UDim2.fromOffset(BODY_W - 6, 32)
 	sprTrack.Position = UDim2.fromOffset(0, 456)
@@ -1235,14 +1234,14 @@ do
 		fn.refreshSpreadUI()
 	end
 
-	-- Drag Window & Semua Fader (pasang langsung di hdr, fTrack, sprTrack)
-	local dragW, slideF, slideS = false, false, false
-	local dStart, sPos = Vector2.zero, UDim2.new()
+	-- Drag Window & Semua Fader (InputChanged + InputEnded langsung di objek target)
+	local activeDragKind: string? = nil -- "WIN" | "FADER" | "SPREAD"
+	local activeInputObj: InputObject? = nil
+	local dStart = Vector2.zero
+	local sPos = UDim2.new()
+
 	local function isPointerBegin(inp: InputObject): boolean
 		return inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch
-	end
-	local function isPointerMove(inp: InputObject): boolean
-		return inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType.Touch
 	end
 	local function updFaderX(px: number)
 		applyRatio(state.activeParam, math.clamp((px - fTrack.AbsolutePosition.X) / math.max(1, fTrack.AbsoluteSize.X), 0, 1))
@@ -1251,48 +1250,59 @@ do
 		local r = math.clamp((px - sprTrack.AbsolutePosition.X) / math.max(1, sprTrack.AbsoluteSize.X), 0, 1)
 		setSpreadDeg(r * SPREAD_MAX_DEG)
 	end
+	local function releaseDrag(inp: InputObject)
+		if activeInputObj == inp or inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			activeDragKind = nil
+			activeInputObj = nil
+			pPref.ScrollingEnabled = true
+		end
+	end
 
 	hdr.InputBegan:Connect(function(inp)
-		if not slideF and not slideS and isPointerBegin(inp) then
-			dragW = true
+		if not activeDragKind and isPointerBegin(inp) then
+			activeDragKind = "WIN"
+			activeInputObj = inp
 			dStart = Vector2.new(inp.Position.X, inp.Position.Y)
 			sPos = mf.Position
 		end
 	end)
-	fTrack.InputBegan:Connect(function(inp)
-		if not dragW and not slideS and isPointerBegin(inp) then
-			slideF = true
-			pPref.ScrollingEnabled = false
-			updFaderX(inp.Position.X)
-		end
-	end)
-	sprTrack.InputBegan:Connect(function(inp)
-		if not dragW and not slideF and isPointerBegin(inp) then
-			slideS = true
-			pPref.ScrollingEnabled = false
-			updSpreadX(inp.Position.X)
-		end
-	end)
-	UserInputService.InputChanged:Connect(function(inp)
-		if not isPointerMove(inp) then return end
-		if slideF then
-			updFaderX(inp.Position.X)
-		elseif slideS then
-			updSpreadX(inp.Position.X)
-		elseif dragW then
+	hdr.InputChanged:Connect(function(inp)
+		if activeDragKind == "WIN" and (inp == activeInputObj or inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
 			local d = Vector2.new(inp.Position.X, inp.Position.Y) - dStart
 			mf.Position = UDim2.new(sPos.X.Scale, sPos.X.Offset + d.X, sPos.Y.Scale, sPos.Y.Offset + d.Y)
 		end
 	end)
-	UserInputService.InputEnded:Connect(function(inp)
-		if isPointerBegin(inp) then
-			if slideF or slideS then
-				slideF, slideS = false, false
-				pPref.ScrollingEnabled = true
-			end
-			dragW = false
+	hdr.InputEnded:Connect(releaseDrag)
+
+	fTrack.InputBegan:Connect(function(inp)
+		if not activeDragKind and isPointerBegin(inp) then
+			activeDragKind = "FADER"
+			activeInputObj = inp
+			pPref.ScrollingEnabled = false
+			updFaderX(inp.Position.X)
 		end
 	end)
+	fTrack.InputChanged:Connect(function(inp)
+		if activeDragKind == "FADER" and (inp == activeInputObj or inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+			updFaderX(inp.Position.X)
+		end
+	end)
+	fTrack.InputEnded:Connect(releaseDrag)
+
+	sprTrack.InputBegan:Connect(function(inp)
+		if not activeDragKind and isPointerBegin(inp) then
+			activeDragKind = "SPREAD"
+			activeInputObj = inp
+			pPref.ScrollingEnabled = false
+			updSpreadX(inp.Position.X)
+		end
+	end)
+	sprTrack.InputChanged:Connect(function(inp)
+		if activeDragKind == "SPREAD" and (inp == activeInputObj or inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+			updSpreadX(inp.Position.X)
+		end
+	end)
+	sprTrack.InputEnded:Connect(releaseDrag)
 
 	devPrev.MouseButton1Click:Connect(function() state.addDeviceIdx = ((state.addDeviceIdx - 2) % #AVAILABLE_DEVICE_TYPES) + 1; fn.refreshGridAndLabels() end)
 	devNext.MouseButton1Click:Connect(function() state.addDeviceIdx = (state.addDeviceIdx % #AVAILABLE_DEVICE_TYPES) + 1; fn.refreshGridAndLabels() end)
