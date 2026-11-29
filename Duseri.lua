@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (380x400) - Smooth Shape Motion + Clean Restore on OFF + Chase
+-- DMX Controller UI (380x400) - Pearl-Style Per-Fixture Shape Overlay + Chase (Fixed Window Drag vs Fader Slide)
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -229,6 +229,18 @@ type PatchedItem = {
 	Profile: { [string]: any },
 }
 
+type FixtureShapeSlot = {
+	running: boolean,
+	shapeName: string,
+	reverse: boolean,
+	size: number,
+	speed: number,
+	spread: number,
+	phase: number,
+	basePan: number,
+	baseTilt: number,
+}
+
 local state = {
 	universe = 1,
 	addDeviceIdx = 1,
@@ -267,16 +279,13 @@ local state = {
 	chaseStepDelay = 0.12,
 	chasePeakDimmer = 255,
 	chaseThread = nil :: thread?,
-	-- Shape Generator state: Size (default 40), Speed, Spread, Forward-Reverse
-	shapeRunning = false,
+	-- Shape Generator UI & Per-Fixture Slots
 	shapeTypeIdx = 1,
 	shapeSize = 40,
 	shapeSpeed = 1.00,
 	shapeSpread = 45,
 	shapeReverse = false,
-	shapePhase = 0,
-	shapeSavedPan = nil :: number?,
-	shapeSavedTilt = nil :: number?,
+	shapeSlotsByUniv = {} :: { [number]: { [number]: FixtureShapeSlot } },
 	shapeAccum = 0,
 }
 
@@ -286,6 +295,9 @@ local function ensureUniverse(univ: number)
 	end
 	if not state.univBuffers[univ] then
 		state.univBuffers[univ] = buffer.create(MAX_CHANNELS)
+	end
+	if not state.shapeSlotsByUniv[univ] then
+		state.shapeSlotsByUniv[univ] = {}
 	end
 end
 
@@ -679,12 +691,9 @@ local function startDimmerChase()
 	end)
 end
 
---// Shape Generator Math & Loop (Size, Speed, Spread, Forward-Reverse)
-local function getPearlHalfAmplitudeRatio(): number
-	return (state.shapeSize * 0.5) / MAX_VALUE
-end
-
-local function evaluateShapeOffsets(shapeName: string, theta: number, halfAmpRatio: number): (number, number)
+--// Per-Fixture Shape Generator Math & Loop (Bebas Timpa Channel/Fixture Mana Saja & Balik Pas OFF)
+local function evaluateShapeOffsets(shapeName: string, theta: number, sizeVal: number): (number, number)
+	local halfAmpRatio = (sizeVal * 0.5) / MAX_VALUE
 	local panDelta = 0
 	local tiltDelta = 0
 
@@ -722,68 +731,80 @@ local function write16BitParam(univ: number, item: PatchedItem, coarseKey: strin
 	end
 end
 
-local function restoreShapeBasePositions(univ: number, targets: { PatchedItem })
-	local basePan = math.clamp(state.shapeSavedPan or state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO, 0, 1)
-	local baseTilt = math.clamp(state.shapeSavedTilt or state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO, 0, 1)
-	state.shapeSavedPan = nil
-	state.shapeSavedTilt = nil
+local function restoreSingleFixtureShapeBase(univ: number, item: PatchedItem, slot: FixtureShapeSlot?)
+	local basePan = math.clamp((slot and slot.basePan) or state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO, 0, 1)
+	local baseTilt = math.clamp((slot and slot.baseTilt) or state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO, 0, 1)
 
-	state.paramRatios.Pan = basePan
-	state.paramRatios.Tilt = baseTilt
-
-	local panScaled = basePan * MAX_VALUE
-	local panCoarse = math.clamp(math.floor(panScaled), MIN_VALUE, MAX_VALUE)
-	local panFine = math.clamp(math.floor((panScaled - panCoarse) * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
-	state.paramRatios.PanFine = panFine / MAX_VALUE
-
-	local tiltScaled = baseTilt * MAX_VALUE
-	local tiltCoarse = math.clamp(math.floor(tiltScaled), MIN_VALUE, MAX_VALUE)
-	local tiltFine = math.clamp(math.floor((tiltScaled - tiltCoarse) * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
-	state.paramRatios.TiltFine = tiltFine / MAX_VALUE
-
-	for _, item in ipairs(targets) do
-		if type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number" then
-			write16BitParam(univ, item, "Pan", "PanFine", basePan, true)
-		end
-		if type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number" then
-			write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt, true)
-		end
+	if type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number" then
+		write16BitParam(univ, item, "Pan", "PanFine", basePan, true)
+	end
+	if type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number" then
+		write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt, true)
 	end
 end
 
-local function applyShapeSample(theta: number, bypassThrottle: boolean?)
-	local shapeName = SHAPE_TYPES[state.shapeTypeIdx] or "Circle"
-	local halfAmp = getPearlHalfAmplitudeRatio()
-	local dirSign = state.shapeReverse and -1 or 1
-	local spreadRad = math.rad(state.shapeSpread) * dirSign
+local function writeSlotFrameForFixture(univ: number, item: PatchedItem, slot: FixtureShapeSlot, bypassThrottle: boolean?)
+	local hasPan = type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number"
+	local hasTilt = type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number"
+	if not (hasPan or hasTilt) then
+		return
+	end
 
-	local basePan = math.clamp(state.shapeSavedPan or state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO, 0, 1)
-	local baseTilt = math.clamp(state.shapeSavedTilt or state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO, 0, 1)
-	local univ = state.universe
-	local targets = getTargetFixtures()
+	local dirSign = slot.reverse and -1 or 1
+	local spreadRad = math.rad(slot.spread) * dirSign
+	local fixtureTheta = slot.phase + ((item.Index - 1) * spreadRad)
+	local dPan, dTilt = evaluateShapeOffsets(slot.shapeName, fixtureTheta, slot.size)
 
-	for i, item in ipairs(targets) do
-		local hasPan = type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number"
-		local hasTilt = type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number"
-		if hasPan or hasTilt then
-			local fixtureTheta = theta + ((i - 1) * spreadRad)
-			local dPan, dTilt = evaluateShapeOffsets(shapeName, fixtureTheta, halfAmp)
-			if hasPan then
-				write16BitParam(univ, item, "Pan", "PanFine", basePan + dPan, bypassThrottle)
-			end
-			if hasTilt then
-				write16BitParam(univ, item, "Tilt", "TiltFine", baseTilt + dTilt, bypassThrottle)
-			end
+	if hasPan then
+		write16BitParam(univ, item, "Pan", "PanFine", slot.basePan + dPan, bypassThrottle)
+	end
+	if hasTilt then
+		write16BitParam(univ, item, "Tilt", "TiltFine", slot.baseTilt + dTilt, bypassThrottle)
+	end
+end
+
+local function areTargetsRunningShape(univ: number, targets: { PatchedItem }): boolean
+	ensureUniverse(univ)
+	local slots = state.shapeSlotsByUniv[univ]
+	if #targets == 0 then
+		return false
+	end
+	for _, item in ipairs(targets) do
+		local s = slots[item.Index]
+		if not (s and s.running) then
+			return false
 		end
 	end
+	return true
 end
 
 local function refreshShapeUI()
 	local shapeName = SHAPE_TYPES[state.shapeTypeIdx] or "Circle"
+	local targets = getTargetFixtures()
+	local anyRunning = false
+	local allRunning = (#targets > 0)
+	local slots = state.shapeSlotsByUniv[state.universe] or {}
+
+	for _, item in ipairs(targets) do
+		local s = slots[item.Index]
+		if s and s.running then
+			anyRunning = true
+		else
+			allRunning = false
+		end
+	end
 
 	if shapeToggleBtn then
-		shapeToggleBtn.Text = state.shapeRunning and "ON • STOP" or "OFF • SHAPE"
-		shapeToggleBtn.BackgroundColor3 = state.shapeRunning and Color3.fromRGB(185, 55, 50) or Color3.fromRGB(52, 84, 148)
+		if allRunning then
+			shapeToggleBtn.Text = "ON • STOP"
+			shapeToggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 50)
+		elseif anyRunning then
+			shapeToggleBtn.Text = "+ TIMPA"
+			shapeToggleBtn.BackgroundColor3 = Color3.fromRGB(62, 118, 178)
+		else
+			shapeToggleBtn.Text = "OFF • SHAPE"
+			shapeToggleBtn.BackgroundColor3 = Color3.fromRGB(52, 84, 148)
+		end
 	end
 	if shapeTypeBtn then
 		shapeTypeBtn.Text = shapeName
@@ -803,49 +824,104 @@ local function refreshShapeUI()
 	end
 end
 
-local function setShapeRunning(enabled: boolean, restoreOnStop: boolean?)
-	if enabled then
-		state.shapeSavedPan = state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO
-		state.shapeSavedTilt = state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO
-		state.shapePhase = 0
-		state.shapeAccum = 0
-		state.shapeRunning = true
-		refreshShapeUI()
-		applyShapeSample(0, true)
-	else
-		state.shapeRunning = false
-		state.shapePhase = 0
-		state.shapeAccum = 0
-		refreshShapeUI()
-		if restoreOnStop ~= false then
-			local univ = state.universe
-			local targets = getTargetFixtures()
-			restoreShapeBasePositions(univ, targets)
-		else
-			state.shapeSavedPan = nil
-			state.shapeSavedTilt = nil
-		end
-	end
-end
+local function applyOrToggleTargetsShape(forceTurnOff: boolean?, restoreOnStop: boolean?)
+	local univ = state.universe
+	ensureUniverse(univ)
+	local slots = state.shapeSlotsByUniv[univ]
+	local targets = getTargetFixtures()
+	local shapeName = SHAPE_TYPES[state.shapeTypeIdx] or "Circle"
 
-local function stepShapeFrame(dt: number)
-	if not state.shapeRunning then
+	if forceTurnOff then
+		for _, item in ipairs(targets) do
+			local existing = slots[item.Index]
+			if existing and existing.running then
+				existing.running = false
+				if restoreOnStop ~= false then
+					restoreSingleFixtureShapeBase(univ, item, existing)
+				end
+			end
+		end
+		refreshShapeUI()
 		return
 	end
 
-	local dirSign = state.shapeReverse and -1 or 1
-	state.shapePhase += dt * state.shapeSpeed * math.pi * 2 * dirSign
-	if math.abs(state.shapePhase) > math.pi * 1000 then
-		state.shapePhase %= (math.pi * 2)
+	if areTargetsRunningShape(univ, targets) then
+		for _, item in ipairs(targets) do
+			local existing = slots[item.Index]
+			if existing then
+				existing.running = false
+				if restoreOnStop ~= false then
+					restoreSingleFixtureShapeBase(univ, item, existing)
+				end
+			end
+		end
+		refreshShapeUI()
+		return
 	end
 
+	for _, item in ipairs(targets) do
+		local prev = slots[item.Index]
+		local keepBasePan = (prev and prev.running) and prev.basePan or (state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO)
+		local keepBaseTilt = (prev and prev.running) and prev.baseTilt or (state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO)
+
+		local newSlot: FixtureShapeSlot = {
+			running = true,
+			shapeName = shapeName,
+			reverse = state.shapeReverse,
+			size = state.shapeSize,
+			speed = state.shapeSpeed,
+			spread = state.shapeSpread,
+			phase = 0,
+			basePan = keepBasePan,
+			baseTilt = keepBaseTilt,
+		}
+		slots[item.Index] = newSlot
+		writeSlotFrameForFixture(univ, item, newSlot, true)
+	end
+
+	refreshShapeUI()
+end
+
+local function stopAllShapesInUniverse(univ: number, restoreOnStop: boolean?)
+	ensureUniverse(univ)
+	local slots = state.shapeSlotsByUniv[univ]
+	local list = state.patchedByUniv[univ] or {}
+	for _, item in ipairs(list) do
+		local s = slots[item.Index]
+		if s and s.running then
+			s.running = false
+			if restoreOnStop ~= false then
+				restoreSingleFixtureShapeBase(univ, item, s)
+			end
+		end
+	end
+	refreshShapeUI()
+end
+
+local function stepShapeFrame(dt: number)
 	state.shapeAccum += dt
 	if state.shapeAccum < 0.03 then
 		return
 	end
+	local stepDt = state.shapeAccum
 	state.shapeAccum = 0
 
-	applyShapeSample(state.shapePhase, true)
+	for univ, list in pairs(state.patchedByUniv) do
+		local slots = state.shapeSlotsByUniv[univ]
+		if slots then
+			for _, item in ipairs(list) do
+				local slot = slots[item.Index]
+				if slot and slot.running then
+					local dirSign = slot.reverse and -1 or 1
+					slot.phase += stepDt * slot.speed * math.pi * 2 * dirSign
+					if math.abs(slot.phase) > math.pi * 1000 then
+						slot.phase %= (math.pi * 2)
+					end
+					writeSlotFrameForFixture(univ, item, slot, true)
+				end
+			end
+		end
+	end
 end
 
 RunService.Heartbeat:Connect(stepShapeFrame)
@@ -1115,39 +1191,37 @@ minBtn.MouseButton1Click:Connect(function()
 end)
 
 closeBtn.MouseButton1Click:Connect(function()
-	setShapeRunning(false, false)
+	stopAllShapesInUniverse(1, false)
+	stopAllShapesInUniverse(2, false)
 	stopDimmerChase(false)
 	screenGui:Destroy()
 end)
 
-do
-	local dragging = false
-	local dragStart = Vector2.zero
-	local startPos = UDim2.new()
+--// Shared Drag/Slide State (Anti Bentrok Geser Window vs Fader)
+local draggingWindow = false
+local slidingFader = false
+local windowDragInput: InputObject? = nil
+local faderSlideInput: InputObject? = nil
+local dragStart = Vector2.zero
+local startPos = UDim2.new()
 
+do
 	header.InputBegan:Connect(function(input)
+		if slidingFader then
+			return
+		end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
+			draggingWindow = true
+			windowDragInput = input
 			dragStart = Vector2.new(input.Position.X, input.Position.Y)
 			startPos = mainFrame.Position
 		end
 	end)
 
-	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-		end
-	end)
-
-	UserInputService.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
-			local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
-			mainFrame.Position = UDim2.new(
-				startPos.X.Scale,
-				startPos.X.Offset + delta.X,
-				startPos.Y.Scale,
-				startPos.Y.Offset + delta.Y
-			)
+	header.InputEnded:Connect(function(input)
+		if input == windowDragInput then
+			draggingWindow = false
+			windowDragInput = nil
 		end
 	end)
 end
@@ -1257,10 +1331,12 @@ faderHitBtn.Active = true
 faderHitBtn.ZIndex = 5
 faderHitBtn.Parent = faderTrack
 
--- Aksi Cepat (y = 232)
-local zeroBtn = makeActionBtn(prefContent, UDim2.fromOffset(115, 30), UDim2.fromOffset(0, 232), Color3.fromRGB(48, 34, 38), "Zero Param", Color3.fromRGB(255, 165, 175), 10)
-local fullBtn = makeActionBtn(prefContent, UDim2.fromOffset(115, 30), UDim2.fromOffset(121, 232), Color3.fromRGB(32, 54, 46), "Full (255)", Color3.fromRGB(150, 255, 195), 10)
-local selectAllBtn = makeActionBtn(prefContent, UDim2.fromOffset(116, 30), UDim2.fromOffset(242, 232), Color3.fromRGB(36, 44, 60), "Select All", Color3.fromRGB(210, 225, 248), 10)
+-- Aksi Cepat (y = 232): Zero | Full | Odd | Even | All
+local zeroBtn = makeActionBtn(prefContent, UDim2.fromOffset(68, 30), UDim2.fromOffset(0, 232), Color3.fromRGB(48, 34, 38), "Zero", Color3.fromRGB(255, 165, 175), 10)
+local fullBtn = makeActionBtn(prefContent, UDim2.fromOffset(68, 30), UDim2.fromOffset(72, 232), Color3.fromRGB(32, 54, 46), "Full", Color3.fromRGB(150, 255, 195), 10)
+local oddBtn = makeActionBtn(prefContent, UDim2.fromOffset(70, 30), UDim2.fromOffset(144, 232), Color3.fromRGB(36, 56, 78), "Odd", Color3.fromRGB(150, 220, 255), 10)
+local evenBtn = makeActionBtn(prefContent, UDim2.fromOffset(70, 30), UDim2.fromOffset(218, 232), Color3.fromRGB(68, 46, 78), "Even", Color3.fromRGB(235, 185, 255), 10)
+local selectAllBtn = makeActionBtn(prefContent, UDim2.fromOffset(66, 30), UDim2.fromOffset(292, 232), Color3.fromRGB(36, 44, 60), "All", Color3.fromRGB(210, 225, 248), 10)
 
 -- Menu Chase (y = 268)
 chaseToggleBtn = makeActionBtn(prefContent, UDim2.fromOffset(66, 32), UDim2.fromOffset(0, 268), Color3.fromRGB(42, 95, 65), "CHASE", Color3.fromRGB(255, 255, 255), 10)
@@ -1269,7 +1345,7 @@ local chaseSlowBtn = makeActionBtn(prefContent, UDim2.fromOffset(30, 32), UDim2.
 chaseSpeedLabel = makeInfoBox(prefContent, UDim2.fromOffset(126, 32), UDim2.fromOffset(196, 268), "0.12s (8.3Hz)", Color3.fromRGB(135, 220, 255), 10)
 local chaseFastBtn = makeActionBtn(prefContent, UDim2.fromOffset(30, 32), UDim2.fromOffset(328, 268), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
 
--- Shape Baris 1 (y = 306): ON/OFF Shape | Tipe | FWD/REV
+-- Shape Baris 1 (y = 306): ON/OFF/TIMPA Shape | Tipe | FWD/REV
 shapeToggleBtn = makeActionBtn(prefContent, UDim2.fromOffset(84, 32), UDim2.fromOffset(0, 306), Color3.fromRGB(52, 84, 148), "OFF • SHAPE", Color3.fromRGB(255, 255, 255), 10)
 shapeTypeBtn = makeActionBtn(prefContent, UDim2.fromOffset(136, 32), UDim2.fromOffset(88, 306), Color3.fromRGB(34, 44, 62), "Circle", Color3.fromRGB(165, 225, 255), 10)
 shapeDirBtn = makeActionBtn(prefContent, UDim2.fromOffset(130, 32), UDim2.fromOffset(228, 306), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
@@ -1428,8 +1504,18 @@ local function applyRatioToTargets(paramName: string, ratio: number)
 	local coarseVal = math.clamp(math.floor(scaled), MIN_VALUE, MAX_VALUE)
 	local fineVal = math.clamp(math.floor((scaled - coarseVal) * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
 
+	local slots = state.shapeSlotsByUniv[state.universe]
 	local targets = getTargetFixtures()
 	for _, item in ipairs(targets) do
+		local slot = slots and slots[item.Index]
+		if slot and slot.running then
+			if paramName == "Pan" then
+				slot.basePan = r
+			elseif paramName == "Tilt" then
+				slot.baseTilt = r
+			end
+		end
+
 		local offset = item.Profile[paramName]
 		if type(offset) == "number" then
 			sendChannelValue(state.universe, item.Address + offset, coarseVal, true)
@@ -1476,26 +1562,29 @@ local function refreshGridAndLabels()
 	end
 
 	local list = state.patchedByUniv[state.universe] or {}
+	local slots = state.shapeSlotsByUniv[state.universe] or {}
 	local badgeParts: { string } = {}
 	local detailLines: { string } = {}
 
 	for idx, item in ipairs(list) do
 		local tag = getShortTag(item.Type)
 		local isSel = state.selectedIndices[idx] == true
+		local sSlot = slots[idx]
+		local shTag = (sSlot and sSlot.running) and (" [" .. (sSlot.reverse and "R" or "F") .. "]") or ""
 
 		local box = makeActionBtn(
 			gridFrame,
 			UDim2.fromOffset(66, 40),
 			UDim2.fromOffset(0, 0),
 			isSel and Color3.fromRGB(52, 118, 212) or Color3.fromRGB(30, 36, 48),
-			"#" .. tostring(idx) .. " " .. tag .. "\n@" .. tostring(item.Address),
+			"#" .. tostring(idx) .. " " .. tag .. shTag .. "\n@" .. tostring(item.Address),
 			Color3.fromRGB(245, 248, 255),
 			10
 		)
 		box.LayoutOrder = idx
 
 		local stroke = Instance.new("UIStroke")
-		stroke.Color = (state.activeBoxIndex == idx) and Color3.fromRGB(140, 225, 255) or Color3.fromRGB(55, 65, 85)
+		stroke.Color = (state.activeBoxIndex == idx) and Color3.fromRGB(140, 225, 255) or ((sSlot and sSlot.running) and Color3.fromRGB(95, 195, 145) or Color3.fromRGB(55, 65, 85))
 		stroke.Thickness = (state.activeBoxIndex == idx) and 1.5 or 1
 		stroke.Parent = box
 
@@ -1513,14 +1602,16 @@ local function refreshGridAndLabels()
 		local dimCh = getDimmerChannel(item)
 		local dimText = dimCh and ("DimCh:" .. tostring(dimCh)) or "NoDim"
 		local selMark = isSel and "*" or " "
+		local shInfo = (sSlot and sSlot.running) and (" Sh:" .. sSlot.shapeName .. (sSlot.reverse and "-REV" or "-FWD")) or ""
 		table.insert(detailLines, string.format(
-			"%s#%d %-18s %d-%d %s",
+			"%s#%d %-18s %d-%d %s%s",
 			selMark,
 			idx,
 			item.Type,
 			item.Address,
 			item.EndAddress,
-			dimText
+			dimText,
+			shInfo
 		))
 	end
 
@@ -1540,8 +1631,26 @@ local function refreshGridAndLabels()
 	syncParamAndFader()
 end
 
+local function selectByParity(wantOdd: boolean)
+	local list = state.patchedByUniv[state.universe] or {}
+	if #list == 0 then return end
+	state.selectedIndices = {}
+	local lastIdx: number? = nil
+	for i = 1, #list do
+		local isOdd = (i % 2 == 1)
+		if isOdd == wantOdd then
+			state.selectedIndices[i] = true
+			lastIdx = i
+		end
+	end
+	if lastIdx then
+		state.activeBoxIndex = lastIdx
+	end
+	refreshGridAndLabels()
+end
+
 local function clearCurrentUniverseFixtures()
-	setShapeRunning(false, false)
+	stopAllShapesInUniverse(state.universe, false)
 	stopDimmerChase(false)
 	local univ = state.universe
 	ensureUniverse(univ)
@@ -1556,6 +1665,7 @@ local function clearCurrentUniverseFixtures()
 	end
 
 	state.patchedByUniv[univ] = {}
+	state.shapeSlotsByUniv[univ] = {}
 	state.selectedIndices = {}
 	state.activeBoxIndex = nil
 	buffer.fill(state.univBuffers[univ], 0, 0, MAX_CHANNELS)
@@ -1587,8 +1697,6 @@ local function triggerAllDim255()
 end
 
 do
-	local sliding = false
-
 	local function updateFromX(posX: number)
 		local absPos = faderTrack.AbsolutePosition.X
 		local absSize = math.max(1, faderTrack.AbsoluteSize.X)
@@ -1596,28 +1704,61 @@ do
 		applyRatioToTargets(state.activeParam, ratio)
 	end
 
-	faderHitBtn.MouseButton1Down:Connect(function()
-		sliding = true
-		local mousePos = UserInputService:GetMouseLocation()
-		updateFromX(mousePos.X)
-	end)
+	local function beginFaderSlide(input: InputObject)
+		if draggingWindow then
+			return
+		end
+		slidingFader = true
+		faderSlideInput = input
+		prefScrollFrame.ScrollingEnabled = false
+		updateFromX(input.Position.X)
+	end
+
+	local function endFaderSlide()
+		if slidingFader then
+			slidingFader = false
+			faderSlideInput = nil
+			prefScrollFrame.ScrollingEnabled = true
+		end
+	end
 
 	faderHitBtn.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			sliding = true
-			updateFromX(input.Position.X)
+			beginFaderSlide(input)
+		end
+	end)
+
+	faderHitBtn.InputEnded:Connect(function(input)
+		if input == faderSlideInput then
+			endFaderSlide()
 		end
 	end)
 
 	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
-			sliding = false
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if input == faderSlideInput or slidingFader then
+				endFaderSlide()
+			end
+			if input == windowDragInput or draggingWindow then
+				draggingWindow = false
+				windowDragInput = nil
+			end
 		end
 	end)
 
 	UserInputService.InputChanged:Connect(function(input)
-		if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			updateFromX(input.Position.X)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			if slidingFader and (not faderSlideInput or input == faderSlideInput) then
+				updateFromX(input.Position.X)
+			elseif draggingWindow and (not windowDragInput or input == windowDragInput) then
+				local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
+				mainFrame.Position = UDim2.new(
+					startPos.X.Scale,
+					startPos.X.Offset + delta.X,
+					startPos.Y.Scale,
+					startPos.Y.Offset + delta.Y
+				)
+			end
 		end
 	end)
 end
@@ -1648,7 +1789,7 @@ addFixtureBtn.MouseButton1Click:Connect(function()
 end)
 
 univBtn.MouseButton1Click:Connect(function()
-	setShapeRunning(false, true)
+	stopAllShapesInUniverse(state.universe, true)
 	stopDimmerChase(true)
 	state.universe = (state.universe == 1) and 2 or 1
 	ensureUniverse(state.universe)
@@ -1678,6 +1819,8 @@ paramPillBtn.MouseButton1Click:Connect(function() stepParam(1) end)
 
 zeroBtn.MouseButton1Click:Connect(function() applyRatioToTargets(state.activeParam, 0) end)
 fullBtn.MouseButton1Click:Connect(function() applyRatioToTargets(state.activeParam, 1) end)
+oddBtn.MouseButton1Click:Connect(function() selectByParity(true) end)
+evenBtn.MouseButton1Click:Connect(function() selectByParity(false) end)
 
 selectAllBtn.MouseButton1Click:Connect(function()
 	local list = state.patchedByUniv[state.universe] or {}
@@ -1722,9 +1865,10 @@ chaseFastBtn.MouseButton1Click:Connect(function()
 	refreshChaseUI()
 end)
 
--- Shape Controls: ON/OFF, Size (default 40), Speed, Spread, Forward-Reverse
+-- Shape Controls: Pasang / Timpa / OFF Per Target Pilihan
 shapeToggleBtn.MouseButton1Click:Connect(function()
-	setShapeRunning(not state.shapeRunning, true)
+	applyOrToggleTargetsShape(false, true)
+	refreshGridAndLabels()
 end)
 
 shapeTypeBtn.MouseButton1Click:Connect(function()
