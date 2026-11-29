@@ -1,5 +1,5 @@
 --!strict
--- DMX Controller UI (380x400) - Maain + Preferensi + Reel 2 + Save Modal
+-- DMX Controller UI (380x400) - Main + Preferensi + Reel 2 + Save Modal
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -800,8 +800,8 @@ local function write16BitParam(univ: number, item: PatchedItem, coarseKey: strin
 end
 
 local function restoreSingleFixtureShapeBase(univ: number, item: PatchedItem, slot: FixtureShapeSlot?, bypassThrottle: boolean?)
-	local basePan = math.clamp((slot and slot.basePan) or state.paramRatios.Pan or DEFAULT_BASE_PAN_RATIO, 0, 1)
-	local baseTilt = math.clamp((slot and slot.baseTilt) or state.paramRatios.Tilt or DEFAULT_BASE_TILT_RATIO, 0, 1)
+	local basePan = math.clamp((slot and slot.basePan) or DEFAULT_BASE_PAN_RATIO, 0, 1)
+	local baseTilt = math.clamp((slot and slot.baseTilt) or DEFAULT_BASE_TILT_RATIO, 0, 1)
 
 	if type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number" then
 		write16BitParam(univ, item, "Pan", "PanFine", basePan, bypassThrottle)
@@ -1161,16 +1161,33 @@ local function captureSceneSnapshot(univ: number, kind: string, slotName: string
 	}
 end
 
+local syncParamAndFader: () -> ()
+
 local function stopActiveCue(univ: number, snap: SceneSnapshotSlot?)
 	cancelCueTransition()
 	stopDimmerChase(true, true)
-	stopAllShapesInUniverse(univ, true, true)
+	stopAllShapesInUniverse(univ, false, true)
 
-	local list = state.patchedByUniv[univ] or {}
-	for _, item in ipairs(list) do
-		local slot = state.shapeSlotsByUniv[univ] and state.shapeSlotsByUniv[univ][item.Index]
-		restoreSingleFixtureShapeBase(univ, item, slot, true)
-	end
+	state.paramRatios.Pan = DEFAULT_BASE_PAN_RATIO
+	state.paramRatios.Tilt = DEFAULT_BASE_TILT_RATIO
+	state.paramRatios.PanFine = 0
+	state.paramRatios.TiltFine = 0
+
+	local defaultSlot: FixtureShapeSlot = {
+		running = false,
+		stopping = false,
+		stopElapsed = 0,
+		stopDuration = SHAPE_STOP_DURATION,
+		restoreOnStop = true,
+		shapeName = SHAPE_TYPES[state.shapeTypeIdx] or "Circle",
+		reverse = state.shapeReverse,
+		size = state.shapeSize,
+		speed = state.shapeSpeed,
+		spread = state.shapeSpread,
+		phase = 0,
+		basePan = DEFAULT_BASE_PAN_RATIO,
+		baseTilt = DEFAULT_BASE_TILT_RATIO,
+	}
 
 	if snap then
 		for ch, _ in pairs(snap.channelValues) do
@@ -1180,7 +1197,15 @@ local function stopActiveCue(univ: number, snap: SceneSnapshotSlot?)
 		end
 	end
 
+	local list = state.patchedByUniv[univ] or {}
+	for _, item in ipairs(list) do
+		restoreSingleFixtureShapeBase(univ, item, defaultSlot, true)
+	end
+
 	state.activeCueSlot = nil
+	if syncParamAndFader then
+		syncParamAndFader()
+	end
 end
 
 local function applySceneSnapshot(univ: number, snap: SceneSnapshotSlot, durationSec: number?)
@@ -2351,7 +2376,7 @@ local function formatRatioText(paramName: string, ratio: number): string
 	return tostring(dmxVal)
 end
 
-local function syncParamAndFader()
+syncParamAndFader = function()
 	local params = getActiveParamsForSelection()
 	local found = false
 	for _, p in ipairs(params) do
