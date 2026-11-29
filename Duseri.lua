@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Fix Chase Typo + Drag Window + Semua Fader + Spread
+-- DMX Controller UI (380x400) - Full Fix: Anti-Geter Shape + Chase + Drag Window + Semua Fader + Spread
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -526,7 +526,7 @@ do
 	end
 end
 
--- Shape Engine with Pearl 1024-style spread distribution across target fixtures
+-- Shape Engine with Pearl 1024-style spread distribution + Anti-Geter
 do
 	local function evalShape(shapeName: string, theta: number, sizeVal: number): (number, number)
 		local amp = (sizeVal * 0.5) / MAX_VALUE
@@ -539,9 +539,12 @@ do
 	local function write16(univ: number, item: any, cKey: string, fKey: string, ratio: number, bypass: boolean?, skipFine: boolean?)
 		local scaled = math.clamp(ratio, 0, 1) * MAX_VALUE
 		local coarse = math.clamp(math.floor(scaled), MIN_VALUE, MAX_VALUE)
-		if type(item.Profile[cKey]) == "number" then fn.sendChannelValue(univ, item.Address + item.Profile[cKey], coarse, bypass) end
+		if type(item.Profile[cKey]) == "number" then
+			fn.sendChannelValue(univ, item.Address + item.Profile[cKey], coarse, bypass)
+		end
 		if not skipFine and type(item.Profile[fKey]) == "number" then
-			local fine = math.clamp(math.floor((scaled - coarse) * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
+			local frac = math.clamp(scaled - coarse, 0, 0.9999)
+			local fine = math.clamp(math.floor(frac * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
 			fn.sendChannelValue(univ, item.Address + item.Profile[fKey], fine, bypass)
 		end
 	end
@@ -1212,13 +1215,15 @@ do
 		local slots = state.shapeSlotsByUniv[state.universe]
 		for _, item in ipairs(fn.getTargetFixtures()) do
 			local sl = slots and slots[item.Index]
-			if sl and sl.running then
+			local shapeDrivingAxis = (sl and sl.running) and (pName == "Pan" or pName == "Tilt")
+			if shapeDrivingAxis then
 				if pName == "Pan" then sl.basePan = r elseif pName == "Tilt" then sl.baseTilt = r end
+			else
+				if pName == "Dimmer" and cVal > 0 then fn.ensureShutterOpenIfNeeded(state.universe, item, cVal, false) end
+				if type(item.Profile[pName]) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile[pName], cVal, false) end
+				if pName == "Pan" and type(item.Profile.PanFine) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.PanFine, fValNum, false)
+				elseif pName == "Tilt" and type(item.Profile.TiltFine) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.TiltFine, fValNum, false) end
 			end
-			if pName == "Dimmer" and cVal > 0 then fn.ensureShutterOpenIfNeeded(state.universe, item, cVal, false) end
-			if type(item.Profile[pName]) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile[pName], cVal, false) end
-			if pName == "Pan" and type(item.Profile.PanFine) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.PanFine, fValNum, false)
-			elseif pName == "Tilt" and type(item.Profile.TiltFine) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.TiltFine, fValNum, false) end
 		end
 		fn.syncParamAndFader()
 	end
