@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: 20-Slot Project Save/Load + Autosave + Fast Brake + Flow Chase + Manual Shutter + Anti-Geter Shape + Drag + Spread
+-- DMX Controller UI (380x400) - Full: Cue Shape Save/Restore + 20-Slot Project + Autosave + Fast Brake + Flow Chase + Anti-Geter Shape + Spread
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -149,7 +149,7 @@ local state = {
 	shapeAccum = 0,
 	cueTransition = {
 		active = false, univ = 1, elapsed = 0, duration = CUE_TRANSITION_DURATION,
-		startVals = {}, targetVals = {}, pendingSnap = nil,
+		startVals = {}, targetVals = {}, skipChannels = {}, pendingSnap = nil,
 	},
 	saveOptionIdx = 1,
 	lastActionLabel = "Ready",
@@ -682,7 +682,11 @@ do
 		state.lastActionLabel = msg
 		if state.ui.mainStatusLabel then state.ui.mainStatusLabel.Text = msg end
 	end
-	fn.cancelCueTransition = function() state.cueTransition.active = false; state.cueTransition.pendingSnap = nil end
+	fn.cancelCueTransition = function()
+		state.cueTransition.active = false
+		state.cueTransition.pendingSnap = nil
+		state.cueTransition.skipChannels = {}
+	end
 	fn.cancelDimmerBrake = function() state.dimmerBrakeToken += 1 end
 	fn.bumpChaseSession = function(): number state.chaseSession += 1; return state.chaseSession end
 
@@ -1006,26 +1010,75 @@ do
 end
 
 do
+	local function buildShapeSlotsFromSnapshot(univ: number, snap: any): { [number]: any }
+		local rebuilt: { [number]: any } = {}
+		for idx, sSnap in pairs((snap and snap.shapeSnapshots) or {}) do
+			local numIdx = tonumber(idx) or idx
+			if type(numIdx) == "number" and type(sSnap) == "table" and sSnap.running then
+				rebuilt[numIdx] = {
+					running = true,
+					stopping = false,
+					stopElapsed = 0,
+					stopDuration = BRAKE_DURATION,
+					restoreOnStop = true,
+					shapeName = sSnap.shapeName or SHAPE_TYPES[state.shapeTypeIdx] or "Circle",
+					reverse = sSnap.reverse == true,
+					size = sSnap.size or state.shapeSize,
+					speed = sSnap.speed or state.shapeSpeed,
+					spread = sSnap.spread or state.shapeSpread,
+					phase = sSnap.phase or 0,
+					basePan = sSnap.basePan or DEFAULT_BASE_PAN_RATIO,
+					baseTilt = sSnap.baseTilt or DEFAULT_BASE_TILT_RATIO,
+				}
+			end
+		end
+		return rebuilt
+	end
+
+	local function collectPanTiltSkipChannels(univ: number, shapeMap: { [number]: any }): { [number]: boolean }
+		local skip: { [number]: boolean } = {}
+		local list = state.patchedByUniv[univ] or {}
+		for idx, slot in pairs(shapeMap) do
+			local item = list[idx]
+			if item and slot and slot.running then
+				for _, axisKey in ipairs({ "Pan", "PanFine", "Tilt", "TiltFine" }) do
+					local off = item.Profile[axisKey]
+					if type(off) == "number" then
+						skip[item.Address + off] = true
+					end
+				end
+			end
+		end
+		return skip
+	end
+
 	local function finalizeCue(univ: number, snap: any)
 		fn.ensureUniverse(univ)
 		fn.stopDimmerChase(false, true)
-		for ch, val in pairs(snap.channelValues) do fn.sendChannelValue(univ, ch, val, false) end
-		state.shapeSlotsByUniv[univ] = {}
+		local rebuiltShapes = buildShapeSlotsFromSnapshot(univ, snap)
+		local skipCh = collectPanTiltSkipChannels(univ, rebuiltShapes)
+
+		for ch, val in pairs(snap.channelValues or {}) do
+			if not skipCh[ch] then
+				fn.sendChannelValue(univ, ch, val, false)
+			end
+		end
+
+		state.shapeSlotsByUniv[univ] = rebuiltShapes
 		local list = state.patchedByUniv[univ] or {}
-		for idx, sSnap in pairs(snap.shapeSnapshots) do
-			state.shapeSlotsByUniv[univ][idx] = {
-				running = sSnap.running, stopping = false, stopElapsed = 0, stopDuration = BRAKE_DURATION, restoreOnStop = true,
-				shapeName = sSnap.shapeName, reverse = sSnap.reverse, size = sSnap.size, speed = sSnap.speed,
-				spread = sSnap.spread, phase = 0, basePan = sSnap.basePan, baseTilt = sSnap.baseTilt,
-			}
-		end
 		for idx, copySlot in pairs(state.shapeSlotsByUniv[univ]) do
-			if copySlot.running and list[idx] then fn.writeSlotFrame(univ, list[idx], copySlot, 1, false, false) end
+			if copySlot.running and list[idx] then
+				fn.writeSlotFrame(univ, list[idx], copySlot, 1, true, false)
+			end
 		end
+
 		state.chaseModeIdx = snap.chaseModeIdx or state.chaseModeIdx
 		state.chaseStepDelay = snap.chaseStepDelay or state.chaseStepDelay
 		state.chasePeakDimmer = snap.chasePeakDimmer or state.chasePeakDimmer
-		if snap.chaseRunning then fn.startDimmerChase(false) end
+		if snap.chaseRunning then
+			fn.startDimmerChase(false)
+		end
+		fn.flushDmxQueue(MAX_PACKETS_PER_FRAME)
 		fn.refreshShapeUI()
 	end
 
@@ -1036,12 +1089,14 @@ do
 		local t = math.clamp(tr.elapsed / math.max(0.05, tr.duration), 0, 1)
 		local eased = t * t * (3 - 2 * t)
 		for ch, targetVal in pairs(tr.targetVals) do
-			local sVal = tr.startVals[ch] or targetVal
-			fn.sendChannelValue(tr.univ, ch, sVal + ((targetVal - sVal) * eased), false)
+			if not (tr.skipChannels and tr.skipChannels[ch]) then
+				local sVal = tr.startVals[ch] or targetVal
+				fn.sendChannelValue(tr.univ, ch, sVal + ((targetVal - sVal) * eased), false)
+			end
 		end
 		if t >= 1 then
 			local pending, tUniv = tr.pendingSnap, tr.univ
-			tr.active, tr.pendingSnap = false, nil
+			tr.active, tr.pendingSnap, tr.skipChannels = false, nil, {}
 			if pending then finalizeCue(tUniv, pending) end
 		end
 	end
@@ -1096,14 +1151,37 @@ do
 	fn.applySceneSnapshot = function(univ: number, snap: any, durSec: number?)
 		fn.ensureUniverse(univ)
 		local dur = durSec or CUE_TRANSITION_DURATION
-		if dur <= 0 then fn.cancelCueTransition(); fn.stopAllShapesInUniverse(univ, false, true); finalizeCue(univ, snap); return end
+		if dur <= 0 then
+			fn.cancelCueTransition()
+			fn.stopAllShapesInUniverse(univ, false, true)
+			finalizeCue(univ, snap)
+			return
+		end
 		fn.stopAllShapesInUniverse(univ, false, true)
+		local rebuiltShapes = buildShapeSlotsFromSnapshot(univ, snap)
+		local skipCh = collectPanTiltSkipChannels(univ, rebuiltShapes)
+		state.shapeSlotsByUniv[univ] = rebuiltShapes
+
+		local list = state.patchedByUniv[univ] or {}
+		for idx, copySlot in pairs(state.shapeSlotsByUniv[univ]) do
+			if copySlot.running and list[idx] then
+				fn.writeSlotFrame(univ, list[idx], copySlot, 1, true, false)
+			end
+		end
+
 		local buf = state.univBuffers[univ]
 		local sVals, tVals = {}, {}
-		for ch, tVal in pairs(snap.channelValues) do
-			if ch >= 1 and ch <= MAX_CHANNELS then sVals[ch] = buffer.readu8(buf, ch - 1); tVals[ch] = tVal end
+		for ch, tVal in pairs(snap.channelValues or {}) do
+			if ch >= 1 and ch <= MAX_CHANNELS and not skipCh[ch] then
+				sVals[ch] = buffer.readu8(buf, ch - 1)
+				tVals[ch] = tVal
+			end
 		end
-		state.cueTransition = { active = true, univ = univ, elapsed = 0, duration = dur, startVals = sVals, targetVals = tVals, pendingSnap = snap }
+		state.cueTransition = {
+			active = true, univ = univ, elapsed = 0, duration = dur,
+			startVals = sVals, targetVals = tVals, skipChannels = skipCh, pendingSnap = snap,
+		}
+		fn.refreshShapeUI()
 	end
 
 	fn.stopActiveCue = function(univ: number, snap: any)
@@ -1121,7 +1199,7 @@ do
 			if type(item.Profile.Tilt) == "number" then fn.sendChannelValue(univ, item.Address + item.Profile.Tilt, dTilt, true) end
 		end
 		if snap then
-			for ch, val in pairs(snap.channelValues) do
+			for ch, val in pairs(snap.channelValues or {}) do
 				if ch >= 1 and ch <= MAX_CHANNELS and val ~= 0 then fn.sendChannelValue(univ, ch, 0, true) end
 			end
 		end
@@ -1248,8 +1326,14 @@ do
 		b.MouseButton1Click:Connect(function()
 			local ex = state.cueSlotsByUniv[state.universe][i]
 			if not ex then fn.setLiveStatus("C" .. i .. " kosong"); return end
-			if state.activeCueSlot == i then fn.stopActiveCue(state.universe, ex); fn.setLiveStatus("Cue C" .. i .. " REM PAKEM")
-			else fn.applySceneSnapshot(state.universe, ex, CUE_TRANSITION_DURATION); state.activeCueSlot = i; fn.setLiveStatus("Pindah ke C" .. i) end
+			if state.activeCueSlot == i then
+				fn.stopActiveCue(state.universe, ex)
+				fn.setLiveStatus("Cue C" .. i .. " REM PAKEM")
+			else
+				fn.applySceneSnapshot(state.universe, ex, CUE_TRANSITION_DURATION)
+				state.activeCueSlot = i
+				fn.setLiveStatus("Pindah ke C" .. i)
+			end
 			fn.refreshMainSlotsUI()
 		end)
 		cueBtns[i] = b
@@ -1388,27 +1472,78 @@ do
 		local trimmed = string.gsub(nBox.Text, "^%s*(.-)%s*$", "%1")
 		local lbl = (#trimmed > 0) and string.sub(trimmed, 1, 14) or opt.fallback
 		local u = state.universe
+
+		local shSnaps = {}
+		for idx, sSlot in pairs(state.shapeSlotsByUniv[u] or {}) do
+			if sSlot and sSlot.running then
+				shSnaps[idx] = {
+					running = true,
+					shapeName = sSlot.shapeName,
+					reverse = sSlot.reverse == true,
+					size = sSlot.size,
+					speed = sSlot.speed,
+					spread = sSlot.spread,
+					phase = sSlot.phase or 0,
+					basePan = sSlot.basePan,
+					baseTilt = sSlot.baseTilt,
+				}
+			end
+		end
+
 		if opt.kind == "CUE" then
 			local chVals = {}
 			for _, it in ipairs(state.patchedByUniv[u] or {}) do
-				for k, off in pairs(it.Profile) do if k ~= "Group" and k ~= "Span" and type(off) == "number" then chVals[it.Address + off] = buffer.readu8(state.univBuffers[u], it.Address + off - 1) end end
+				for k, off in pairs(it.Profile) do
+					if k ~= "Group" and k ~= "Span" and type(off) == "number" then
+						chVals[it.Address + off] = buffer.readu8(state.univBuffers[u], it.Address + off - 1)
+					end
+				end
 			end
-			state.cueSlotsByUniv[u][opt.slot] = { name = lbl, channelValues = chVals, shapeSnapshots = {}, chaseRunning = state.chaseRunning, chaseModeIdx = state.chaseModeIdx, chaseStepDelay = state.chaseStepDelay, chasePeakDimmer = state.chasePeakDimmer }
+			state.cueSlotsByUniv[u][opt.slot] = {
+				name = lbl,
+				channelValues = chVals,
+				shapeSnapshots = shSnaps,
+				chaseRunning = state.chaseRunning,
+				chaseModeIdx = state.chaseModeIdx,
+				chaseStepDelay = state.chaseStepDelay,
+				chasePeakDimmer = state.chasePeakDimmer,
+			}
 			state.activeCueSlot = opt.slot
 		elseif opt.kind == "CHASE" then
-			state.chaseSlotsByUniv[u][opt.slot] = { name = lbl, modeIdx = state.chaseModeIdx, stepDelay = state.chaseStepDelay, peakDimmer = state.chasePeakDimmer, pulseMode = state.chasePulseMode }
+			state.chaseSlotsByUniv[u][opt.slot] = {
+				name = lbl,
+				modeIdx = state.chaseModeIdx,
+				stepDelay = state.chaseStepDelay,
+				peakDimmer = state.chasePeakDimmer,
+				pulseMode = state.chasePulseMode,
+			}
 			state.activeChaseSlot = opt.slot
 		elseif opt.kind == "STANDBY" then
 			local chVals = {}
 			for _, it in ipairs(state.patchedByUniv[u] or {}) do
-				for k, off in pairs(it.Profile) do if k ~= "Group" and k ~= "Span" and type(off) == "number" then chVals[it.Address + off] = buffer.readu8(state.univBuffers[u], it.Address + off - 1) end end
+				for k, off in pairs(it.Profile) do
+					if k ~= "Group" and k ~= "Span" and type(off) == "number" then
+						chVals[it.Address + off] = buffer.readu8(state.univBuffers[u], it.Address + off - 1)
+					end
+				end
 			end
-			state.standbySlotsByUniv[u][opt.slot] = { name = lbl, channelValues = chVals, shapeSnapshots = {}, chaseRunning = false, chaseModeIdx = state.chaseModeIdx, chaseStepDelay = state.chaseStepDelay, chasePeakDimmer = state.chasePeakDimmer }
+			state.standbySlotsByUniv[u][opt.slot] = {
+				name = lbl,
+				channelValues = chVals,
+				shapeSnapshots = shSnaps,
+				chaseRunning = false,
+				chaseModeIdx = state.chaseModeIdx,
+				chaseStepDelay = state.chaseStepDelay,
+				chasePeakDimmer = state.chasePeakDimmer,
+			}
 			state.activeStandbySlot = opt.slot
 		end
+
 		sBox.Text, nBox.Text, mOv.Visible = "", "", false
 		fn.saveNowToDisk()
-		fn.refreshMainSlotsUI(); snapPage(0)
+		fn.refreshMainSlotsUI()
+		fn.setLiveStatus("Saved " .. opt.code .. " (" .. lbl .. ")")
+		snapPage(0)
 	end)
 
 	local zBtn = mBtn(pPref, UDim2.fromOffset(66, 30), UDim2.fromOffset(0, 268), Color3.fromRGB(48, 34, 38), "Zero", Color3.fromRGB(255, 165, 175), 10)
