@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Manual Shutter + Anti-Geter Shape + Chase + Drag + Spread
+-- DMX Controller UI (380x400) - Full: Flow Chase Mode + Manual Shutter + Anti-Geter Shape + Drag + Spread
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -102,7 +102,7 @@ local PARAM_META: { [string]: { label: string, kind: string } } = {
 local AVAILABLE_DEVICE_TYPES = {
 	"ClaraS14", "Wallwasher_24X3W", "StrobeBar_192_Segment", "STROBE_1000W", "Parled", "Blinder",
 }
-local CHASE_MODES = { "Chase", "Conv", "Counter", "Blink" }
+local CHASE_MODES = { "Chase", "Conv", "Counter", "Blink", "Flow" }
 local SHAPE_TYPES = { "Circle", "Figure8", "Wave", "Sweep" }
 
 local state = {
@@ -430,31 +430,45 @@ do
 		end
 	end
 
-	local function getActiveIndicesForStep(n: number, step: number, mode: string): ({ [number]: boolean }, string)
-		local activeSet: { [number]: boolean } = {}
-		if n <= 0 then return activeSet, "Kosong" end
+	-- Mengembalikan nilai dimmer (0..peak) untuk tiap index fixture pada mode & step saat ini
+	local function getStepDimmerMap(n: number, step: number, mode: string, peak: number): ({ [number]: number }, string)
+		local dimMap: { [number]: number } = {}
+		if n <= 0 then return dimMap, "Kosong" end
 		if mode == "Blink" then
-			for i = 1, n do activeSet[i] = true end
-			return activeSet, "ALL-PULSE"
+			for i = 1, n do dimMap[i] = peak end
+			return dimMap, "ALL-PULSE"
+		elseif mode == "Flow" then
+			-- Pola aliran merambat dengan ekor halus (head = 100%, trail 1 = 55%, trail 2 = 20%)
+			local head = ((step - 1) % n) + 1
+			local tail1 = ((head - 2) % n) + 1
+			local tail2 = ((head - 3) % n) + 1
+			if n >= 3 then
+				dimMap[tail2] = peak * 0.20
+			end
+			if n >= 2 then
+				dimMap[tail1] = peak * 0.55
+			end
+			dimMap[head] = peak
+			return dimMap, "FLOW#" .. tostring(head)
 		elseif mode == "Conv" then
 			local pairsCount = math.ceil(n / 2)
 			local p = ((step - 1) % pairsCount) + 1
 			local lIdx, rIdx = p, n - p + 1
-			activeSet[lIdx], activeSet[rIdx] = true, true
-			return activeSet, (lIdx == rIdx) and ("Mid#" .. tostring(lIdx)) or ("#" .. tostring(lIdx) .. "&" .. tostring(rIdx) .. "->Mid")
+			dimMap[lIdx], dimMap[rIdx] = peak, peak
+			return dimMap, (lIdx == rIdx) and ("Mid#" .. tostring(lIdx)) or ("#" .. tostring(lIdx) .. "&" .. tostring(rIdx) .. "->Mid")
 		elseif mode == "Counter" then
 			local pairsCount = math.ceil(n / 2)
-			if pairsCount == 1 then activeSet[1] = true; return activeSet, "#1" end
+			if pairsCount == 1 then dimMap[1] = peak; return dimMap, "#1" end
 			local period = (pairsCount * 2) - 2
 			local pos = (step - 1) % period
 			local p = (pos < pairsCount) and (pos + 1) or ((period - pos) + 1)
 			local lIdx, rIdx = p, n - p + 1
-			activeSet[lIdx], activeSet[rIdx] = true, true
-			return activeSet, (lIdx == rIdx) and ("Mid#" .. tostring(lIdx)) or ("#" .. tostring(lIdx) .. "&" .. tostring(rIdx))
+			dimMap[lIdx], dimMap[rIdx] = peak, peak
+			return dimMap, (lIdx == rIdx) and ("Mid#" .. tostring(lIdx)) or ("#" .. tostring(lIdx) .. "&" .. tostring(rIdx))
 		end
 		local idx = ((step - 1) % n) + 1
-		activeSet[idx] = true
-		return activeSet, "#" .. tostring(idx)
+		dimMap[idx] = peak
+		return dimMap, "#" .. tostring(idx)
 	end
 
 	fn.startDimmerChase = function(forcePulse: boolean?)
@@ -480,15 +494,14 @@ do
 				local n = #dimmerTargets
 				local mode = CHASE_MODES[state.chaseModeIdx] or "Chase"
 				if n > 0 then
-					local activeSet, labelHit = getActiveIndicesForStep(n, step, mode)
+					local dimMap, labelHit = getStepDimmerMap(n, step, mode, state.chasePeakDimmer)
 					for i, entry in ipairs(dimmerTargets) do
 						if not state.chaseRunning or (state.chaseSession ~= mySession) then return end
-						if activeSet[i] then
-							fn.ensureShutterOpenIfNeeded(univ, entry.item, state.chasePeakDimmer, false)
-							fn.sendChannelValue(univ, entry.ch, state.chasePeakDimmer, false)
-						else
-							fn.sendChannelValue(univ, entry.ch, 0, false)
+						local targetDim = dimMap[i] or 0
+						if targetDim > 0 then
+							fn.ensureShutterOpenIfNeeded(univ, entry.item, targetDim, false)
 						end
+						fn.sendChannelValue(univ, entry.ch, targetDim, false)
 					end
 					if state.chasePulseMode or mode == "Blink" then
 						task.wait(math.max(0.015, math.min(0.04, state.chaseStepDelay * 0.3)))
@@ -909,16 +922,18 @@ do
 		cueBtns[i] = b
 	end
 
-	local mNames = { "OFF", "CHASE", "CONV", "COUNTER", "BLINK" }
+	local mNames = { "OFF", "CHASE", "CONV", "COUNTER", "BLINK", "FLOW" }
+	local mBtnW = (BODY_W - ((#mNames - 1) * 3)) / #mNames
 	for idx, mn in ipairs(mNames) do
-		local b = mBtn(pMain, UDim2.fromOffset(70, 24), UDim2.fromOffset((idx - 1) * 72.5, 128), Color3.fromRGB(34, 42, 56), mn, Color3.fromRGB(225, 235, 250), 9)
+		local b = mBtn(pMain, UDim2.fromOffset(mBtnW, 24), UDim2.fromOffset((idx - 1) * (mBtnW + 3), 128), Color3.fromRGB(34, 42, 56), mn, Color3.fromRGB(225, 235, 250), 8)
 		modeBtns[mn] = b
 		b.MouseButton1Click:Connect(function()
 			if mn == "OFF" then fn.stopDimmerChase(true, false)
 			elseif mn == "CHASE" then state.chaseModeIdx = 1; fn.startDimmerChase(false)
 			elseif mn == "CONV" then state.chaseModeIdx = 2; fn.startDimmerChase(false)
 			elseif mn == "COUNTER" then state.chaseModeIdx = 3; fn.startDimmerChase(false)
-			elseif mn == "BLINK" then state.chaseModeIdx = 4; fn.startDimmerChase(true) end
+			elseif mn == "BLINK" then state.chaseModeIdx = 4; fn.startDimmerChase(true)
+			elseif mn == "FLOW" then state.chaseModeIdx = 5; fn.startDimmerChase(false) end
 			fn.refreshMainSlotsUI()
 		end)
 	end
@@ -1150,7 +1165,7 @@ do
 		end
 		local cm = CHASE_MODES[state.chaseModeIdx] or "Chase"
 		for mn, mb in pairs(modeBtns) do
-			local hi = (mn == "OFF" and not state.chaseRunning) or (mn == "BLINK" and state.chaseRunning and (state.chasePulseMode or cm == "Blink")) or (state.chaseRunning and cm == mn)
+			local hi = (mn == "OFF" and not state.chaseRunning) or (mn == "BLINK" and state.chaseRunning and (state.chasePulseMode or cm == "Blink")) or (state.chaseRunning and string.upper(cm) == mn)
 			mb.BackgroundColor3 = hi and Color3.fromRGB(64, 118, 198) or Color3.fromRGB(34, 42, 56)
 		end
 		stLbl.Text = state.lastActionLabel
@@ -1292,7 +1307,7 @@ do
 		end
 	end)
 	sprTrack.InputChanged:Connect(function(inp)
-		if activeDragKind == "SPREAD" and (inp == activeInputObj or inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+		if activeDragKind == "SPREAD" and (inp == activeInputObj or inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType.Touch) then
 			updSpreadX(inp.Position.X)
 		end
 	end)
