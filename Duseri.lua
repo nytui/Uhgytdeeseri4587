@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full Fix: Anti-Geter Shape + Chase + Drag Window + Semua Fader + Spread
+-- DMX Controller UI (380x400) - Clean Initial State (Shutter 0) + Anti-Geter + Chase + Drag
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -327,7 +327,6 @@ do
 			if shCh >= 1 and shCh <= MAX_CHANNELS then
 				fn.ensureUniverse(univ)
 				if buffer.readu8(state.univBuffers[univ], shCh - 1) == 0 then
-					state.paramRatios.Shutter = 1
 					fn.sendChannelValue(univ, shCh, MAX_VALUE, bypassThrottle)
 				end
 			end
