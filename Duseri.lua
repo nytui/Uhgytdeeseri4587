@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Cue Shape Save/Restore + 20-Slot Project + Autosave + Fast Brake + Flow Chase + Anti-Geter Shape + Spread
+-- DMX Controller UI (380x400) - Full: Fix 24-Fixture Autosave JSON Key & Flush + Cue Shape + 20-Slot Project + Fast Brake + Flow Chase + Spread
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -27,7 +27,7 @@ local MAX_CHANNELS = 512
 local MIN_VALUE = 0
 local MAX_VALUE = 255
 local SEND_THROTTLE = 0.035
-local MAX_PACKETS_PER_FRAME = 45
+local MAX_PACKETS_PER_FRAME = 128
 local MAX_PATCH_COUNT = 32
 local PAN_MAX_DEG = 540
 local TILT_MAX_DEG = 270
@@ -190,6 +190,55 @@ do
 		return string.sub(trimmed, 1, 18)
 	end
 
+	-- Normalisasi key string -> number setelah JSONDecode agar channel & index fixture tidak hilang
+	local function normalizeNumberKeyMap(raw: any): { [number]: any }
+		local out: { [number]: any } = {}
+		if type(raw) ~= "table" then return out end
+		for k, v in pairs(raw) do
+			local numKey = (type(k) == "number") and k or tonumber(k)
+			if numKey then
+				out[numKey] = v
+			end
+		end
+		return out
+	end
+
+	local function normalizeSceneSlot(rawSlot: any): any
+		if type(rawSlot) ~= "table" then return nil end
+		local normCh: { [number]: number } = {}
+		if type(rawSlot.channelValues) == "table" then
+			for chKey, chVal in pairs(rawSlot.channelValues) do
+				local chNum = (type(chKey) == "number") and chKey or tonumber(chKey)
+				local valNum = (type(chVal) == "number") and chVal or tonumber(chVal)
+				if chNum and valNum then
+					normCh[math.floor(chNum)] = valNum
+				end
+			end
+		end
+		local normShapes: { [number]: any } = {}
+		if type(rawSlot.shapeSnapshots) == "table" then
+			for idxKey, shVal in pairs(rawSlot.shapeSnapshots) do
+				local idxNum = (type(idxKey) == "number") and idxKey or tonumber(idxKey)
+				if idxNum and type(shVal) == "table" then
+					normShapes[math.floor(idxNum)] = shVal
+				end
+			end
+		end
+		return {
+			name = rawSlot.name or "Slot",
+			channelValues = normCh,
+			shapeSnapshots = normShapes,
+			chaseRunning = rawSlot.chaseRunning == true,
+			chaseModeIdx = rawSlot.chaseModeIdx,
+			chaseStepDelay = rawSlot.chaseStepDelay,
+			chasePeakDimmer = rawSlot.chasePeakDimmer,
+			modeIdx = rawSlot.modeIdx,
+			stepDelay = rawSlot.stepDelay,
+			peakDimmer = rawSlot.peakDimmer,
+			pulseMode = rawSlot.pulseMode,
+		}
+	end
+
 	local function serializeUnivMap(mapByUniv: { [number]: { [number]: any } }): { [string]: { [string]: any } }
 		local out: { [string]: { [string]: any } } = {}
 		for u, slots in pairs(mapByUniv) do
@@ -212,7 +261,7 @@ do
 				for sKey, sData in pairs(slots) do
 					local sIdx = tonumber(sKey)
 					if sIdx and type(sData) == "table" then
-						out[u][sIdx] = sData
+						out[u][sIdx] = normalizeSceneSlot(sData)
 					end
 				end
 			end
@@ -463,8 +512,8 @@ do
 				end
 			end
 		end
-		if fn.flushDmxQueue then
-			fn.flushDmxQueue(MAX_PACKETS_PER_FRAME)
+		if fn.flushAllDmxQueue then
+			fn.flushAllDmxQueue()
 		end
 		if fn.refreshGridAndLabels then
 			fn.refreshGridAndLabels()
@@ -615,21 +664,33 @@ do
 		end
 	end
 
-	fn.sendChannelValue = function(univ: number, channel: number, rawVal: number, bypassThrottle: boolean?)
-		if channel < 1 or channel > MAX_CHANNELS then return end
-		local val = math.clamp(math.floor(rawVal + 0.5), MIN_VALUE, MAX_VALUE)
-		fn.ensureUniverse(univ)
-		buffer.writeu8(state.univBuffers[univ], channel - 1, val)
+	fn.flushAllDmxQueue = function()
+		local safety = 0
+		while #state.txQueueOrder >= state.txCursor and safety < 20 do
+			fn.flushDmxQueue(MAX_CHANNELS)
+			safety += 1
+		end
+	end
 
-		local key = tostring(univ) .. ":" .. tostring(channel)
+	fn.sendChannelValue = function(univ: number, channel: number, rawVal: number, bypassThrottle: boolean?)
+		local chNum = (type(channel) == "number") and channel or tonumber(channel)
+		local vNum = (type(rawVal) == "number") and rawVal or tonumber(rawVal)
+		if not chNum or not vNum then return end
+		chNum = math.floor(chNum)
+		if chNum < 1 or chNum > MAX_CHANNELS then return end
+		local val = math.clamp(math.floor(vNum + 0.5), MIN_VALUE, MAX_VALUE)
+		fn.ensureUniverse(univ)
+		buffer.writeu8(state.univBuffers[univ], chNum - 1, val)
+
+		local key = tostring(univ) .. ":" .. tostring(chNum)
 		local now = os.clock()
-		if bypassThrottle then enqueueDmxPacket(key, channel, val); return end
+		if bypassThrottle then enqueueDmxPacket(key, chNum, val); return end
 		if state.lastSentVal[key] == val then return end
-		if (now - (state.lastSendTime[key] or 0)) < SEND_THROTTLE then enqueueDmxPacket(key, channel, val); return end
+		if (now - (state.lastSendTime[key] or 0)) < SEND_THROTTLE then enqueueDmxPacket(key, chNum, val); return end
 		state.lastSendTime[key] = now
 		state.lastSentVal[key] = val
 		state.txQueueData[key] = nil
-		fireDmxPacket(channel, val)
+		fireDmxPacket(chNum, val)
 	end
 
 	-- Shutter tidak dipaksa 255 otomatis agar tidak memicu efek strobe/kedip tak terduga
@@ -715,7 +776,7 @@ do
 			end
 			if state.dimmerBrakeToken ~= myToken then return end
 			for ch in pairs(startMap) do fn.sendChannelValue(univ, ch, 0, true) end
-			fn.flushDmxQueue(MAX_PACKETS_PER_FRAME)
+			fn.flushAllDmxQueue()
 			state.paramRatios.Dimmer = 0
 			if fn.syncParamAndFader then fn.syncParamAndFader() end
 		end)
@@ -756,7 +817,6 @@ do
 			for i = 1, n do dimMap[i] = peak end
 			return dimMap, "ALL-PULSE"
 		elseif mode == "Flow" then
-			-- Pola aliran merambat dengan ekor halus (head = 100%, trail 1 = 55%, trail 2 = 20%)
 			local head = ((step - 1) % n) + 1
 			local tail1 = ((head - 2) % n) + 1
 			local tail2 = ((head - 3) % n) + 1
@@ -1012,8 +1072,8 @@ end
 do
 	local function buildShapeSlotsFromSnapshot(univ: number, snap: any): { [number]: any }
 		local rebuilt: { [number]: any } = {}
-		for idx, sSnap in pairs((snap and snap.shapeSnapshots) or {}) do
-			local numIdx = tonumber(idx) or idx
+		local normMap = normalizeNumberKeyMap(snap and snap.shapeSnapshots)
+		for numIdx, sSnap in pairs(normMap) do
 			if type(numIdx) == "number" and type(sSnap) == "table" and sSnap.running then
 				rebuilt[numIdx] = {
 					running = true,
@@ -1057,10 +1117,11 @@ do
 		fn.stopDimmerChase(false, true)
 		local rebuiltShapes = buildShapeSlotsFromSnapshot(univ, snap)
 		local skipCh = collectPanTiltSkipChannels(univ, rebuiltShapes)
+		local chMap = normalizeNumberKeyMap(snap and snap.channelValues)
 
-		for ch, val in pairs(snap.channelValues or {}) do
+		for ch, val in pairs(chMap) do
 			if not skipCh[ch] then
-				fn.sendChannelValue(univ, ch, val, false)
+				fn.sendChannelValue(univ, ch, val, true)
 			end
 		end
 
@@ -1072,13 +1133,13 @@ do
 			end
 		end
 
-		state.chaseModeIdx = snap.chaseModeIdx or state.chaseModeIdx
-		state.chaseStepDelay = snap.chaseStepDelay or state.chaseStepDelay
-		state.chasePeakDimmer = snap.chasePeakDimmer or state.chasePeakDimmer
-		if snap.chaseRunning then
+		state.chaseModeIdx = (snap and snap.chaseModeIdx) or state.chaseModeIdx
+		state.chaseStepDelay = (snap and snap.chaseStepDelay) or state.chaseStepDelay
+		state.chasePeakDimmer = (snap and snap.chasePeakDimmer) or state.chasePeakDimmer
+		if snap and snap.chaseRunning then
 			fn.startDimmerChase(false)
 		end
-		fn.flushDmxQueue(MAX_PACKETS_PER_FRAME)
+		fn.flushAllDmxQueue()
 		fn.refreshShapeUI()
 	end
 
@@ -1150,15 +1211,18 @@ do
 
 	fn.applySceneSnapshot = function(univ: number, snap: any, durSec: number?)
 		fn.ensureUniverse(univ)
+		local cleanSnap = normalizeSceneSlot(snap)
+		if not cleanSnap then return end
+
 		local dur = durSec or CUE_TRANSITION_DURATION
 		if dur <= 0 then
 			fn.cancelCueTransition()
 			fn.stopAllShapesInUniverse(univ, false, true)
-			finalizeCue(univ, snap)
+			finalizeCue(univ, cleanSnap)
 			return
 		end
 		fn.stopAllShapesInUniverse(univ, false, true)
-		local rebuiltShapes = buildShapeSlotsFromSnapshot(univ, snap)
+		local rebuiltShapes = buildShapeSlotsFromSnapshot(univ, cleanSnap)
 		local skipCh = collectPanTiltSkipChannels(univ, rebuiltShapes)
 		state.shapeSlotsByUniv[univ] = rebuiltShapes
 
@@ -1171,7 +1235,7 @@ do
 
 		local buf = state.univBuffers[univ]
 		local sVals, tVals = {}, {}
-		for ch, tVal in pairs(snap.channelValues or {}) do
+		for ch, tVal in pairs(cleanSnap.channelValues or {}) do
 			if ch >= 1 and ch <= MAX_CHANNELS and not skipCh[ch] then
 				sVals[ch] = buffer.readu8(buf, ch - 1)
 				tVals[ch] = tVal
@@ -1179,7 +1243,7 @@ do
 		end
 		state.cueTransition = {
 			active = true, univ = univ, elapsed = 0, duration = dur,
-			startVals = sVals, targetVals = tVals, skipChannels = skipCh, pendingSnap = snap,
+			startVals = sVals, targetVals = tVals, skipChannels = skipCh, pendingSnap = cleanSnap,
 		}
 		fn.refreshShapeUI()
 	end
@@ -1198,10 +1262,9 @@ do
 			if type(item.Profile.Pan) == "number" then fn.sendChannelValue(univ, item.Address + item.Profile.Pan, dPan, true) end
 			if type(item.Profile.Tilt) == "number" then fn.sendChannelValue(univ, item.Address + item.Profile.Tilt, dTilt, true) end
 		end
-		if snap then
-			for ch, val in pairs(snap.channelValues or {}) do
-				if ch >= 1 and ch <= MAX_CHANNELS and val ~= 0 then fn.sendChannelValue(univ, ch, 0, true) end
-			end
+		local chMap = normalizeNumberKeyMap(snap and snap.channelValues)
+		for ch, val in pairs(chMap) do
+			if ch >= 1 and ch <= MAX_CHANNELS and val ~= 0 then fn.sendChannelValue(univ, ch, 0, true) end
 		end
 		state.activeCueSlot = nil
 		if fn.syncParamAndFader then fn.syncParamAndFader() end
@@ -1387,6 +1450,7 @@ do
 			if type(item.Profile.Dimmer) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, on and MAX_VALUE or 0, true) end
 			if not on and type(item.Profile.Shutter) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.Shutter, 0, true) end
 		end
+		fn.flushAllDmxQueue()
 		fn.markAutosaveDirty()
 		fn.setLiveStatus(on and "Standby HOLD+" or "Standby HOLD")
 	end
@@ -1398,6 +1462,7 @@ do
 			fn.ensureShutterOpenIfNeeded(state.universe, item, MAX_VALUE, true)
 			if type(item.Profile.Dimmer) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true) end
 		end
+		fn.flushAllDmxQueue()
 		fn.setLiveStatus("Mini Brute Flash")
 	end)
 
@@ -1876,7 +1941,7 @@ do
 			local it = { Index = #list + 1, Type = AVAILABLE_DEVICE_TYPES[state.addDeviceIdx], Address = st, EndAddress = st + sp - 1, Profile = prof }
 			table.insert(list, it); table.insert(added, it); fn.applyCurrentRatiosToItem(state.universe, it, true)
 		end
-		fn.flushDmxQueue(MAX_PACKETS_PER_FRAME)
+		fn.flushAllDmxQueue()
 		state.selectedIndices = {}; for _, it in ipairs(added) do state.selectedIndices[it.Index] = true end
 		state.activeBoxIndex = added[#added] and added[#added].Index or nil
 		fn.markAutosaveDirty()
@@ -1949,7 +2014,7 @@ do
 			fn.ensureShutterOpenIfNeeded(state.universe, item, MAX_VALUE, true)
 			if type(item.Profile.Dimmer) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true) end
 		end
-		fn.flushDmxQueue(MAX_PACKETS_PER_FRAME); fn.markAutosaveDirty(); fn.setLiveStatus("ALL DIM 255"); fn.syncParamAndFader()
+		fn.flushAllDmxQueue(); fn.markAutosaveDirty(); fn.setLiveStatus("ALL DIM 255"); fn.syncParamAndFader()
 	end)
 	cPat.MouseButton1Click:Connect(function()
 		fn.stopAllShapesInUniverse(state.universe, false, true); fn.stopDimmerChase(false, true)
@@ -1966,7 +2031,7 @@ do
 				fn.applyCurrentRatiosToItem(u, item, true)
 			end
 		end
-		fn.flushDmxQueue(MAX_PACKETS_PER_FRAME)
+		fn.flushAllDmxQueue()
 	end
 
 	snapPage(0)
