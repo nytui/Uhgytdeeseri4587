@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Flow Chase Mode + Manual Shutter + Anti-Geter Shape + Drag + Spread
+-- DMX Controller UI (380x400) - Full: Fast Brake + Flow Chase + Manual Shutter + Anti-Geter Shape + Drag + Spread
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -28,7 +28,7 @@ local TILT_MAX_DEG = 270
 local SPREAD_MAX_DEG = 360
 local DEFAULT_BASE_PAN_RATIO = 170 / 255
 local DEFAULT_BASE_TILT_RATIO = 128 / 255
-local BRAKE_DURATION = 0.45
+local BRAKE_DURATION = 0.14
 local CUE_TRANSITION_DURATION = 1.5
 local CUE_SLOT_COUNT = 6
 local CHASE_SLOT_COUNT = 5
@@ -377,7 +377,7 @@ do
 		fn.cancelDimmerBrake()
 		state.dimmerBrakeToken += 1
 		local myToken = state.dimmerBrakeToken
-		local dur = math.max(0.08, duration or BRAKE_DURATION)
+		local dur = math.max(0.05, duration or BRAKE_DURATION)
 		fn.ensureUniverse(univ)
 		local buf = state.univBuffers[univ]
 		local startMap: { [number]: number } = {}
@@ -393,11 +393,12 @@ do
 			while elapsed < dur do
 				if state.dimmerBrakeToken ~= myToken then return end
 				elapsed += RunService.Heartbeat:Wait()
-				local pakem = (1 - math.clamp(elapsed / dur, 0, 1)) ^ 3
-				for ch, startVal in pairs(startMap) do fn.sendChannelValue(univ, ch, startVal * pakem, false) end
+				local pakem = (1 - math.clamp(elapsed / dur, 0, 1)) ^ 2.2
+				for ch, startVal in pairs(startMap) do fn.sendChannelValue(univ, ch, startVal * pakem, true) end
 			end
 			if state.dimmerBrakeToken ~= myToken then return end
 			for ch in pairs(startMap) do fn.sendChannelValue(univ, ch, 0, true) end
+			fn.flushDmxQueue(MAX_PACKETS_PER_FRAME)
 			state.paramRatios.Dimmer = 0
 			if fn.syncParamAndFader then fn.syncParamAndFader() end
 		end)
@@ -748,7 +749,7 @@ do
 					if slot and slot.running then
 						if slot.stopping then
 							slot.stopElapsed += stepDt
-							local t = math.clamp(slot.stopElapsed / math.max(0.08, slot.stopDuration), 0, 1)
+							local t = math.clamp(slot.stopElapsed / math.max(0.05, slot.stopDuration), 0, 1)
 							if t >= 1 then
 								slot.running, slot.stopping, doneStop = false, false, true
 								if slot.restoreOnStop then fn.restoreShapeBase(univ, item, slot, true) end
@@ -1307,7 +1308,7 @@ do
 		end
 	end)
 	sprTrack.InputChanged:Connect(function(inp)
-		if activeDragKind == "SPREAD" and (inp == activeInputObj or inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType.Touch) then
+		if activeDragKind == "SPREAD" and (inp == activeInputObj or inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
 			updSpreadX(inp.Position.X)
 		end
 	end)
