@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Fix SBY/Cue Response + 24-Fixture Autosave JSON Key & Flush + Cue Shape + 20-Slot Project + Fast Brake + Flow Chase + Spread
+-- DMX Controller UI (380x400) - Full: Paced Restore 24 Beam + SBY/Cue + Cue Shape + 20-Slot Project + Fast Brake + Flow Chase + Spread
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -27,7 +27,7 @@ local MAX_CHANNELS = 512
 local MIN_VALUE = 0
 local MAX_VALUE = 255
 local SEND_THROTTLE = 0.035
-local MAX_PACKETS_PER_FRAME = 128
+local MAX_PACKETS_PER_FRAME = 32
 local MAX_PATCH_COUNT = 32
 local PAN_MAX_DEG = 540
 local TILT_MAX_DEG = 270
@@ -644,8 +644,8 @@ do
 	end
 
 	fn.flushDmxQueue = function(maxCount: number)
-		local sent, total = 0, #state.txQueueOrder
-		while state.txCursor <= total and sent < maxCount do
+		local sent = 0
+		while state.txCursor <= #state.txQueueOrder and sent < maxCount do
 			local key = state.txQueueOrder[state.txCursor]
 			state.txCursor += 1
 			local pkt = state.txQueueData[key]
@@ -664,9 +664,11 @@ do
 	end
 
 	fn.flushAllDmxQueue = function()
-		local remaining = (#state.txQueueOrder - state.txCursor) + 1
-		if remaining > 0 then
-			fn.flushDmxQueue(remaining + 8)
+		while #state.txQueueOrder >= state.txCursor do
+			fn.flushDmxQueue(24)
+			if #state.txQueueOrder >= state.txCursor then
+				RunService.Heartbeat:Wait()
+			end
 		end
 	end
 
@@ -1114,17 +1116,35 @@ do
 		local rebuiltShapes = buildShapeSlotsFromSnapshot(univ, snap)
 		local skipCh = collectPanTiltSkipChannels(univ, rebuiltShapes)
 		local chMap = normalizeNumberKeyMap(snap and snap.channelValues)
+		local list = state.patchedByUniv[univ] or {}
+
+		local priorityCh: { [number]: boolean } = {}
+		for _, item in ipairs(list) do
+			if type(item.Profile.Dimmer) == "number" then
+				local dCh = item.Address + item.Profile.Dimmer
+				priorityCh[dCh] = true
+				if chMap[dCh] ~= nil and not skipCh[dCh] then
+					fn.sendChannelValue(univ, dCh, chMap[dCh], true)
+				end
+			end
+			if type(item.Profile.Shutter) == "number" then
+				local sCh = item.Address + item.Profile.Shutter
+				priorityCh[sCh] = true
+				if chMap[sCh] ~= nil and not skipCh[sCh] then
+					fn.sendChannelValue(univ, sCh, chMap[sCh], true)
+				end
+			end
+		end
 
 		for ch, val in pairs(chMap) do
 			if type(ch) == "number" and ch >= 1 and ch <= MAX_CHANNELS then
-				if not skipCh[ch] then
+				if not skipCh[ch] and not priorityCh[ch] then
 					fn.sendChannelValue(univ, ch, val, true)
 				end
 			end
 		end
 
 		state.shapeSlotsByUniv[univ] = rebuiltShapes
-		local list = state.patchedByUniv[univ] or {}
 		for idx, copySlot in pairs(state.shapeSlotsByUniv[univ]) do
 			if copySlot and copySlot.running and list[idx] then
 				fn.writeSlotFrame(univ, list[idx], copySlot, 1, true, false)
@@ -1137,8 +1157,11 @@ do
 		if snap and snap.chaseRunning == true then
 			fn.startDimmerChase(false)
 		end
-		fn.flushAllDmxQueue()
-		if fn.refreshShapeUI then fn.refreshShapeUI() end
+
+		task.spawn(function()
+			fn.flushAllDmxQueue()
+			if fn.refreshShapeUI then fn.refreshShapeUI() end
+		end)
 	end
 
 	local function stepCue(dt: number)
@@ -2050,7 +2073,9 @@ do
 				fn.applyCurrentRatiosToItem(u, item, true)
 			end
 		end
-		fn.flushAllDmxQueue()
+		task.spawn(function()
+			fn.flushAllDmxQueue()
+		end)
 	end
 
 	snapPage(0)
