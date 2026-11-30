@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Clean Initial State (Shutter 0) + Anti-Geter + Chase + Drag
+-- DMX Controller UI (380x400) - Full: Manual Shutter + Anti-Geter Shape + Chase + Drag + Spread
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -319,18 +319,8 @@ do
 		fireDmxPacket(channel, val)
 	end
 
-	fn.ensureShutterOpenIfNeeded = function(univ: number, item: any, dimmerVal: number, bypassThrottle: boolean?)
-		if dimmerVal <= 0 then return end
-		local shOff = item.Profile.Shutter
-		if type(shOff) == "number" then
-			local shCh = item.Address + shOff
-			if shCh >= 1 and shCh <= MAX_CHANNELS then
-				fn.ensureUniverse(univ)
-				if buffer.readu8(state.univBuffers[univ], shCh - 1) == 0 then
-					fn.sendChannelValue(univ, shCh, MAX_VALUE, bypassThrottle)
-				end
-			end
-		end
+	-- Shutter tidak dipaksa 255 otomatis agar tidak memicu efek strobe/kedip tak terduga
+	fn.ensureShutterOpenIfNeeded = function(_univ: number, _item: any, _dimmerVal: number, _bypassThrottle: boolean?)
 	end
 
 	fn.applyCurrentRatiosToItem = function(univ: number, item: any, bypassThrottle: boolean?)
