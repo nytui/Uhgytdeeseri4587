@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Fix 24-Fixture Autosave JSON Key & Flush + Cue Shape + 20-Slot Project + Fast Brake + Flow Chase + Spread
+-- DMX Controller UI (380x400) - Full: Fix SBY/Cue Response + 24-Fixture Autosave JSON Key & Flush + Cue Shape + 20-Slot Project + Fast Brake + Flow Chase + Spread
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -172,6 +172,54 @@ local state = {
 
 local fn = {} :: { [string]: (...any) -> any }
 
+local function normalizeNumberKeyMap(raw: any): { [number]: any }
+	local out: { [number]: any } = {}
+	if type(raw) ~= "table" then return out end
+	for k, v in pairs(raw) do
+		local numKey = (type(k) == "number") and k or tonumber(k)
+		if numKey then
+			out[numKey] = v
+		end
+	end
+	return out
+end
+
+local function normalizeSceneSlot(rawSlot: any): any
+	if type(rawSlot) ~= "table" then return nil end
+	local normCh: { [number]: number } = {}
+	if type(rawSlot.channelValues) == "table" then
+		for chKey, chVal in pairs(rawSlot.channelValues) do
+			local chNum = (type(chKey) == "number") and chKey or tonumber(chKey)
+			local valNum = (type(chVal) == "number") and chVal or tonumber(chVal)
+			if chNum and valNum then
+				normCh[math.floor(chNum)] = valNum
+			end
+		end
+	end
+	local normShapes: { [number]: any } = {}
+	if type(rawSlot.shapeSnapshots) == "table" then
+		for idxKey, shVal in pairs(rawSlot.shapeSnapshots) do
+			local idxNum = (type(idxKey) == "number") and idxKey or tonumber(idxKey)
+			if idxNum and type(shVal) == "table" then
+				normShapes[math.floor(idxNum)] = shVal
+			end
+		end
+	end
+	return {
+		name = rawSlot.name or "Slot",
+		channelValues = normCh,
+		shapeSnapshots = normShapes,
+		chaseRunning = rawSlot.chaseRunning == true,
+		chaseModeIdx = rawSlot.chaseModeIdx,
+		chaseStepDelay = rawSlot.chaseStepDelay,
+		chasePeakDimmer = rawSlot.chasePeakDimmer,
+		modeIdx = rawSlot.modeIdx,
+		stepDelay = rawSlot.stepDelay,
+		peakDimmer = rawSlot.peakDimmer,
+		pulseMode = rawSlot.pulseMode,
+	}
+end
+
 do
 	local function canFileIo(): boolean
 		return type((writefile :: any)) == "function" and type((readfile :: any)) == "function" and type((isfile :: any)) == "function"
@@ -188,55 +236,6 @@ do
 			return "Slot " .. tostring(slotIdx)
 		end
 		return string.sub(trimmed, 1, 18)
-	end
-
-	-- Normalisasi key string -> number setelah JSONDecode agar channel & index fixture tidak hilang
-	local function normalizeNumberKeyMap(raw: any): { [number]: any }
-		local out: { [number]: any } = {}
-		if type(raw) ~= "table" then return out end
-		for k, v in pairs(raw) do
-			local numKey = (type(k) == "number") and k or tonumber(k)
-			if numKey then
-				out[numKey] = v
-			end
-		end
-		return out
-	end
-
-	local function normalizeSceneSlot(rawSlot: any): any
-		if type(rawSlot) ~= "table" then return nil end
-		local normCh: { [number]: number } = {}
-		if type(rawSlot.channelValues) == "table" then
-			for chKey, chVal in pairs(rawSlot.channelValues) do
-				local chNum = (type(chKey) == "number") and chKey or tonumber(chKey)
-				local valNum = (type(chVal) == "number") and chVal or tonumber(chVal)
-				if chNum and valNum then
-					normCh[math.floor(chNum)] = valNum
-				end
-			end
-		end
-		local normShapes: { [number]: any } = {}
-		if type(rawSlot.shapeSnapshots) == "table" then
-			for idxKey, shVal in pairs(rawSlot.shapeSnapshots) do
-				local idxNum = (type(idxKey) == "number") and idxKey or tonumber(idxKey)
-				if idxNum and type(shVal) == "table" then
-					normShapes[math.floor(idxNum)] = shVal
-				end
-			end
-		end
-		return {
-			name = rawSlot.name or "Slot",
-			channelValues = normCh,
-			shapeSnapshots = normShapes,
-			chaseRunning = rawSlot.chaseRunning == true,
-			chaseModeIdx = rawSlot.chaseModeIdx,
-			chaseStepDelay = rawSlot.chaseStepDelay,
-			chasePeakDimmer = rawSlot.chasePeakDimmer,
-			modeIdx = rawSlot.modeIdx,
-			stepDelay = rawSlot.stepDelay,
-			peakDimmer = rawSlot.peakDimmer,
-			pulseMode = rawSlot.pulseMode,
-		}
 	end
 
 	local function serializeUnivMap(mapByUniv: { [number]: { [number]: any } }): { [string]: { [string]: any } }
@@ -665,10 +664,9 @@ do
 	end
 
 	fn.flushAllDmxQueue = function()
-		local safety = 0
-		while #state.txQueueOrder >= state.txCursor and safety < 20 do
-			fn.flushDmxQueue(MAX_CHANNELS)
-			safety += 1
+		local remaining = (#state.txQueueOrder - state.txCursor) + 1
+		if remaining > 0 then
+			fn.flushDmxQueue(remaining + 8)
 		end
 	end
 
@@ -693,7 +691,6 @@ do
 		fireDmxPacket(chNum, val)
 	end
 
-	-- Shutter tidak dipaksa 255 otomatis agar tidak memicu efek strobe/kedip tak terduga
 	fn.ensureShutterOpenIfNeeded = function(_univ: number, _item: any, _dimmerVal: number, _bypassThrottle: boolean?)
 	end
 
@@ -809,7 +806,6 @@ do
 		end
 	end
 
-	-- Mengembalikan nilai dimmer (0..peak) untuk tiap index fixture pada mode & step saat ini
 	local function getStepDimmerMap(n: number, step: number, mode: string, peak: number): ({ [number]: number }, string)
 		local dimMap: { [number]: number } = {}
 		if n <= 0 then return dimMap, "Kosong" end
@@ -1120,15 +1116,17 @@ do
 		local chMap = normalizeNumberKeyMap(snap and snap.channelValues)
 
 		for ch, val in pairs(chMap) do
-			if not skipCh[ch] then
-				fn.sendChannelValue(univ, ch, val, true)
+			if type(ch) == "number" and ch >= 1 and ch <= MAX_CHANNELS then
+				if not skipCh[ch] then
+					fn.sendChannelValue(univ, ch, val, true)
+				end
 			end
 		end
 
 		state.shapeSlotsByUniv[univ] = rebuiltShapes
 		local list = state.patchedByUniv[univ] or {}
 		for idx, copySlot in pairs(state.shapeSlotsByUniv[univ]) do
-			if copySlot.running and list[idx] then
+			if copySlot and copySlot.running and list[idx] then
 				fn.writeSlotFrame(univ, list[idx], copySlot, 1, true, false)
 			end
 		end
@@ -1136,22 +1134,23 @@ do
 		state.chaseModeIdx = (snap and snap.chaseModeIdx) or state.chaseModeIdx
 		state.chaseStepDelay = (snap and snap.chaseStepDelay) or state.chaseStepDelay
 		state.chasePeakDimmer = (snap and snap.chasePeakDimmer) or state.chasePeakDimmer
-		if snap and snap.chaseRunning then
+		if snap and snap.chaseRunning == true then
 			fn.startDimmerChase(false)
 		end
 		fn.flushAllDmxQueue()
-		fn.refreshShapeUI()
+		if fn.refreshShapeUI then fn.refreshShapeUI() end
 	end
 
 	local function stepCue(dt: number)
 		local tr = state.cueTransition
-		if not tr.active then return end
+		if not tr or not tr.active then return end
 		tr.elapsed += dt
 		local t = math.clamp(tr.elapsed / math.max(0.05, tr.duration), 0, 1)
 		local eased = t * t * (3 - 2 * t)
 		for ch, targetVal in pairs(tr.targetVals) do
 			if not (tr.skipChannels and tr.skipChannels[ch]) then
-				local sVal = tr.startVals[ch] or targetVal
+				local sVal = tr.startVals[ch]
+				if type(sVal) ~= "number" then sVal = targetVal end
 				fn.sendChannelValue(tr.univ, ch, sVal + ((targetVal - sVal) * eased), false)
 			end
 		end
@@ -1212,15 +1211,19 @@ do
 	fn.applySceneSnapshot = function(univ: number, snap: any, durSec: number?)
 		fn.ensureUniverse(univ)
 		local cleanSnap = normalizeSceneSlot(snap)
-		if not cleanSnap then return end
+		if not cleanSnap then
+			if fn.setLiveStatus then fn.setLiveStatus("Snapshot kosong/tidak valid") end
+			return
+		end
 
-		local dur = durSec or CUE_TRANSITION_DURATION
+		local dur = (type(durSec) == "number") and durSec or CUE_TRANSITION_DURATION
 		if dur <= 0 then
 			fn.cancelCueTransition()
 			fn.stopAllShapesInUniverse(univ, false, true)
 			finalizeCue(univ, cleanSnap)
 			return
 		end
+
 		fn.stopAllShapesInUniverse(univ, false, true)
 		local rebuiltShapes = buildShapeSlotsFromSnapshot(univ, cleanSnap)
 		local skipCh = collectPanTiltSkipChannels(univ, rebuiltShapes)
@@ -1228,7 +1231,7 @@ do
 
 		local list = state.patchedByUniv[univ] or {}
 		for idx, copySlot in pairs(state.shapeSlotsByUniv[univ]) do
-			if copySlot.running and list[idx] then
+			if copySlot and copySlot.running and list[idx] then
 				fn.writeSlotFrame(univ, list[idx], copySlot, 1, true, false)
 			end
 		end
@@ -1236,7 +1239,7 @@ do
 		local buf = state.univBuffers[univ]
 		local sVals, tVals = {}, {}
 		for ch, tVal in pairs(cleanSnap.channelValues or {}) do
-			if ch >= 1 and ch <= MAX_CHANNELS and not skipCh[ch] then
+			if type(ch) == "number" and ch >= 1 and ch <= MAX_CHANNELS and not skipCh[ch] then
 				sVals[ch] = buffer.readu8(buf, ch - 1)
 				tVals[ch] = tVal
 			end
@@ -1245,12 +1248,14 @@ do
 			active = true, univ = univ, elapsed = 0, duration = dur,
 			startVals = sVals, targetVals = tVals, skipChannels = skipCh, pendingSnap = cleanSnap,
 		}
-		fn.refreshShapeUI()
+		if fn.refreshShapeUI then fn.refreshShapeUI() end
 	end
 
 	fn.stopActiveCue = function(univ: number, snap: any)
 		fn.ensureUniverse(univ)
-		fn.cancelCueTransition(); fn.stopDimmerChase(false, true); fn.stopAllShapesInUniverse(univ, true, false)
+		fn.cancelCueTransition()
+		fn.stopDimmerChase(false, true)
+		fn.stopAllShapesInUniverse(univ, true, false)
 		local list = state.patchedByUniv[univ] or {}
 		if #list > 0 then fn.brakeDimmerPakem(univ, list, BRAKE_DURATION) end
 		state.paramRatios.Dimmer, state.paramRatios.Shutter = 0, 0
@@ -1264,8 +1269,11 @@ do
 		end
 		local chMap = normalizeNumberKeyMap(snap and snap.channelValues)
 		for ch, val in pairs(chMap) do
-			if ch >= 1 and ch <= MAX_CHANNELS and val ~= 0 then fn.sendChannelValue(univ, ch, 0, true) end
+			if type(ch) == "number" and ch >= 1 and ch <= MAX_CHANNELS and val ~= 0 then
+				fn.sendChannelValue(univ, ch, 0, true)
+			end
 		end
+		fn.flushAllDmxQueue()
 		state.activeCueSlot = nil
 		if fn.syncParamAndFader then fn.syncParamAndFader() end
 	end
@@ -1387,6 +1395,7 @@ do
 	for i = 1, CUE_SLOT_COUNT do
 		local b = mBtn(pMain, UDim2.fromOffset(118, 29), UDim2.fromOffset(((i - 1) % 3) * 121, 43 + math.floor((i - 1) / 3) * 32), Color3.fromRGB(28, 34, 46), "C" .. i .. "\nEMPTY", Color3.fromRGB(175, 190, 210), 9)
 		b.MouseButton1Click:Connect(function()
+			fn.ensureUniverse(state.universe)
 			local ex = state.cueSlotsByUniv[state.universe][i]
 			if not ex then fn.setLiveStatus("C" .. i .. " kosong"); return end
 			if state.activeCueSlot == i then
@@ -1422,10 +1431,15 @@ do
 	for i = 1, CHASE_SLOT_COUNT do
 		local b = mBtn(pMain, UDim2.fromOffset(118, 28), UDim2.fromOffset(((i - 1) % 3) * 121, 156 + math.floor((i - 1) / 3) * 31), Color3.fromRGB(32, 37, 48), "CS" .. i .. "\nEMPTY", Color3.fromRGB(185, 200, 220), 9)
 		b.MouseButton1Click:Connect(function()
+			fn.ensureUniverse(state.universe)
 			local ex = state.chaseSlotsByUniv[state.universe][i]
 			if not ex then fn.setLiveStatus("CS" .. i .. " kosong"); return end
-			state.chaseModeIdx, state.chaseStepDelay, state.chasePeakDimmer, state.chasePulseMode = ex.modeIdx, ex.stepDelay, ex.peakDimmer, ex.pulseMode
-			fn.startDimmerChase(ex.pulseMode); state.activeChaseSlot = i
+			state.chaseModeIdx = ex.modeIdx or state.chaseModeIdx
+			state.chaseStepDelay = ex.stepDelay or state.chaseStepDelay
+			state.chasePeakDimmer = ex.peakDimmer or state.chasePeakDimmer
+			state.chasePulseMode = ex.pulseMode == true
+			fn.startDimmerChase(state.chasePulseMode)
+			state.activeChaseSlot = i
 			fn.markAutosaveDirty()
 			fn.refreshMainSlotsUI()
 		end)
@@ -1435,9 +1449,13 @@ do
 	for i = 1, STANDBY_SLOT_COUNT do
 		local b = mBtn(pMain, UDim2.fromOffset(178, 25), UDim2.fromOffset(((i - 1) % 2) * 181, 240 + math.floor((i - 1) / 2) * 28), Color3.fromRGB(28, 38, 36), "SBY " .. i .. " • EMPTY", Color3.fromRGB(180, 225, 205), 9)
 		b.MouseButton1Click:Connect(function()
+			fn.ensureUniverse(state.universe)
 			local ex = state.standbySlotsByUniv[state.universe][i]
 			if not ex then fn.setLiveStatus("SBY" .. i .. " kosong"); return end
-			fn.applySceneSnapshot(state.universe, ex, 0); state.activeStandbySlot = i; fn.refreshMainSlotsUI()
+			fn.applySceneSnapshot(state.universe, ex, 0)
+			state.activeStandbySlot = i
+			fn.setLiveStatus("Aktif SBY " .. i .. " (" .. tostring(ex.name or "") .. ")")
+			fn.refreshMainSlotsUI()
 		end)
 		sbyBtns[i] = b
 	end
@@ -1537,6 +1555,7 @@ do
 		local trimmed = string.gsub(nBox.Text, "^%s*(.-)%s*$", "%1")
 		local lbl = (#trimmed > 0) and string.sub(trimmed, 1, 14) or opt.fallback
 		local u = state.universe
+		fn.ensureUniverse(u)
 
 		local shSnaps = {}
 		for idx, sSlot in pairs(state.shapeSlotsByUniv[u] or {}) do
