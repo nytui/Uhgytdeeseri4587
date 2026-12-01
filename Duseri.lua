@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Paced Restore 24 Beam + SBY/Cue + Cue Shape + 20-Slot Project + Fast Brake + Flow Chase + Spread
+-- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Paced Restore 24 Beam + SBY/Cue + Cue Shape + 20-Slot Project + Fast Brake + Flow Chase + Spread
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -184,18 +184,35 @@ local function normalizeNumberKeyMap(raw: any): { [number]: any }
 	return out
 end
 
-local function normalizeSceneSlot(rawSlot: any): any
-	if type(rawSlot) ~= "table" then return nil end
-	local normCh: { [number]: number } = {}
-	if type(rawSlot.channelValues) == "table" then
-		for chKey, chVal in pairs(rawSlot.channelValues) do
-			local chNum = (type(chKey) == "number") and chKey or tonumber(chKey)
-			local valNum = (type(chVal) == "number") and chVal or tonumber(chVal)
-			if chNum and valNum then
-				normCh[math.floor(chNum)] = valNum
-			end
+-- Simpan channel sebagai list pasangan eksplisit {ch, val}, bukan array polos
+local function serializeChannelValues(chMap: { [number]: number }): { { ch: number, val: number } }
+	local out = {}
+	for ch, val in pairs(chMap) do
+		if type(ch) == "number" and type(val) == "number" then
+			table.insert(out, { ch = math.floor(ch), val = math.floor(val) })
 		end
 	end
+	return out
+end
+
+-- Baca balik: terima format baru (list {ch,val}) dan format lama (map)
+local function deserializeChannelValues(raw: any): { [number]: number }
+	local out: { [number]: number } = {}
+	if type(raw) ~= "table" then return out end
+	for k, v in pairs(raw) do
+		if type(v) == "table" and type(v.ch) == "number" and type(v.val) == "number" then
+			out[math.floor(v.ch)] = math.floor(v.val)
+		elseif type(k) ~= "number" and tonumber(k) and type(v) == "number" then
+			out[math.floor(tonumber(k))] = math.floor(v)
+		elseif type(k) == "number" and type(v) == "number" then
+			out[math.floor(k)] = math.floor(v)
+		end
+	end
+	return out
+end
+
+local function normalizeSceneSlot(rawSlot: any): any
+	if type(rawSlot) ~= "table" then return nil end
 	local normShapes: { [number]: any } = {}
 	if type(rawSlot.shapeSnapshots) == "table" then
 		for idxKey, shVal in pairs(rawSlot.shapeSnapshots) do
@@ -207,7 +224,7 @@ local function normalizeSceneSlot(rawSlot: any): any
 	end
 	return {
 		name = rawSlot.name or "Slot",
-		channelValues = normCh,
+		channelValues = deserializeChannelValues(rawSlot.channelValues),
 		shapeSnapshots = normShapes,
 		chaseRunning = rawSlot.chaseRunning == true,
 		chaseModeIdx = rawSlot.chaseModeIdx,
@@ -245,6 +262,22 @@ do
 			out[uKey] = {}
 			for sIdx, sData in pairs(slots) do
 				out[uKey][tostring(sIdx)] = sData
+			end
+		end
+		return out
+	end
+
+	local function serializeSlotMap(mapByUniv: { [number]: { [number]: any } })
+		local out = {}
+		for u, slots in pairs(mapByUniv) do
+			out[tostring(u)] = {}
+			for sIdx, sData in pairs(slots) do
+				local copy = {}
+				for k, v in pairs(sData) do copy[k] = v end
+				if type(copy.channelValues) == "table" then
+					copy.channelValues = serializeChannelValues(copy.channelValues)
+				end
+				out[tostring(u)][tostring(sIdx)] = copy
 			end
 		end
 		return out
@@ -308,9 +341,9 @@ do
 			saveOptionIdx = state.saveOptionIdx,
 			patchedByUniv = serializedPatch,
 			selectedIndices = selArr,
-			cueSlotsByUniv = serializeUnivMap(state.cueSlotsByUniv),
+			cueSlotsByUniv = serializeSlotMap(state.cueSlotsByUniv),
 			chaseSlotsByUniv = serializeUnivMap(state.chaseSlotsByUniv),
-			standbySlotsByUniv = serializeUnivMap(state.standbySlotsByUniv),
+			standbySlotsByUniv = serializeSlotMap(state.standbySlotsByUniv),
 			winPosOffset = state.winPosOffset,
 		}
 	end
@@ -1914,7 +1947,7 @@ do
 		setSpreadDeg(r * SPREAD_MAX_DEG)
 	end
 	local function releaseDrag(inp: InputObject)
-		if activeInputObj == inp or inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+		if activeInputObj == inp or inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType.Touch then
 			if activeDragKind == "WIN" then
 				state.winPosOffset = { x = mf.Position.X.Offset, y = mf.Position.Y.Offset }
 				fn.markAutosaveDirty()
