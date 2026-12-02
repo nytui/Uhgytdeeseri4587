@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Paced Restore 24 Beam + SBY/Cue + Cue Shape + 20-Slot Project + Fast Brake + Flow Chase + Spread
+-- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + 2-Group Shape + Chase Anti-Blong + 20-Slot Project
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -147,6 +147,7 @@ local state = {
 	shapeReverse = false,
 	shapeSlotsByUniv = {} :: { [number]: { [number]: any } },
 	shapeAccum = 0,
+	shapeFrame = 0,
 	cueTransition = {
 		active = false, univ = 1, elapsed = 0, duration = CUE_TRANSITION_DURATION,
 		startVals = {}, targetVals = {}, skipChannels = {}, pendingSnap = nil,
@@ -783,12 +784,37 @@ do
 	fn.cancelDimmerBrake = function() state.dimmerBrakeToken += 1 end
 	fn.bumpChaseSession = function(): number state.chaseSession += 1; return state.chaseSession end
 
+	local function clearDimmerQueueForTargets(univ: number, targets: { any })
+		local dropKeys: { [string]: boolean } = {}
+		for _, item in ipairs(targets) do
+			local dimCh = fn.getDimmerChannel(item)
+			if dimCh then
+				dropKeys[tostring(univ) .. ":" .. tostring(dimCh)] = true
+			end
+		end
+		if next(dropKeys) == nil then return end
+
+		local newOrder: { string } = {}
+		for i = state.txCursor, #state.txQueueOrder do
+			local key = state.txQueueOrder[i]
+			if dropKeys[key] then
+				state.txQueueData[key] = nil
+			elseif state.txQueueData[key] then
+				table.insert(newOrder, key)
+			end
+		end
+		state.txQueueOrder = newOrder
+		state.txCursor = 1
+	end
+
 	fn.brakeDimmerPakem = function(univ: number, targets: { any }, duration: number?)
 		fn.cancelDimmerBrake()
 		state.dimmerBrakeToken += 1
 		local myToken = state.dimmerBrakeToken
 		local dur = math.max(0.05, duration or BRAKE_DURATION)
 		fn.ensureUniverse(univ)
+		clearDimmerQueueForTargets(univ, targets)
+
 		local buf = state.univBuffers[univ]
 		local startMap: { [number]: number } = {}
 		for _, item in ipairs(targets) do
@@ -807,7 +833,14 @@ do
 				for ch, startVal in pairs(startMap) do fn.sendChannelValue(univ, ch, startVal * pakem, true) end
 			end
 			if state.dimmerBrakeToken ~= myToken then return end
-			for ch in pairs(startMap) do fn.sendChannelValue(univ, ch, 0, true) end
+			clearDimmerQueueForTargets(univ, targets)
+			for _, item in ipairs(targets) do
+				local dimCh = fn.getDimmerChannel(item)
+				if dimCh then
+					state.lastSentVal[tostring(univ) .. ":" .. tostring(dimCh)] = nil
+					fn.sendChannelValue(univ, dimCh, 0, true)
+				end
+			end
 			fn.flushAllDmxQueue()
 			state.paramRatios.Dimmer = 0
 			if fn.syncParamAndFader then fn.syncParamAndFader() end
@@ -823,21 +856,28 @@ do
 			state.ui.chaseToggleBtn.Text = "CHASE"
 			state.ui.chaseToggleBtn.BackgroundColor3 = Color3.fromRGB(42, 95, 65)
 		end
+		local targets = fn.getTargetFixtures()
 		if zeroTargets then
-			local targets = fn.getTargetFixtures()
 			if immediateCut then
 				fn.cancelDimmerBrake()
+				clearDimmerQueueForTargets(state.universe, targets)
 				for _, item in ipairs(targets) do
 					local dimCh = fn.getDimmerChannel(item)
-					if dimCh then fn.sendChannelValue(state.universe, dimCh, 0, true) end
+					if dimCh then
+						state.lastSentVal[tostring(state.universe) .. ":" .. tostring(dimCh)] = nil
+						fn.sendChannelValue(state.universe, dimCh, 0, true)
+					end
 				end
+				fn.flushAllDmxQueue()
 			else
 				fn.brakeDimmerPakem(state.universe, targets, BRAKE_DURATION)
 			end
+		else
+			clearDimmerQueueForTargets(state.universe, targets)
 		end
 		if state.ui.chaseStatusLabel then
-			local targets, explicitSel = fn.getTargetFixtures()
-			state.ui.chaseStatusLabel.Text = (CHASE_MODES[state.chaseModeIdx] or "Chase") .. " OFF • " .. fn.summarizeTargetsAndDimmers(targets, explicitSel)
+			local tList, explicitSel = fn.getTargetFixtures()
+			state.ui.chaseStatusLabel.Text = (CHASE_MODES[state.chaseModeIdx] or "Chase") .. " OFF • " .. fn.summarizeTargetsAndDimmers(tList, explicitSel)
 		end
 	end
 
@@ -1093,7 +1133,7 @@ do
 		end
 		for _, item in ipairs(targets) do
 			local slot = slots[item.Index]
-			if slot and slot.running then fn.writeSlotFrame(univ, item, slot, 1, false, false) end
+			if slot and slot.running then fn.writeSlotFrame(univ, item, slot, 1, false, true) end
 		end
 		fn.setLiveStatus("Shape ON • " .. sName .. " (Spr " .. tostring(state.shapeSpread) .. "°)")
 		fn.refreshShapeUI()
@@ -1234,34 +1274,39 @@ do
 		if state.shapeAccum < 0.033 then return end
 		local stepDt = state.shapeAccum
 		state.shapeAccum = 0
-		local doneStop = false
+
+		state.shapeFrame = (state.shapeFrame or 0) + 1
+		local GROUP_SIZE = 12
+		local groupIdx = state.shapeFrame % 2 -- 0 = grup A, 1 = grup B
+
 		for univ, list in pairs(state.patchedByUniv) do
 			local slots = state.shapeSlotsByUniv[univ]
 			if slots then
 				for _, item in ipairs(list) do
-					local slot = slots[item.Index]
-					if slot and slot.running then
-						if slot.stopping then
-							slot.stopElapsed += stepDt
-							local t = math.clamp(slot.stopElapsed / math.max(0.05, slot.stopDuration), 0, 1)
-							if t >= 1 then
-								slot.running, slot.stopping, doneStop = false, false, true
-								if slot.restoreOnStop then fn.restoreShapeBase(univ, item, slot, true) end
-							else
-								local dir = slot.reverse and -1 or 1
-								slot.phase = (slot.phase + stepDt * slot.speed * ((1 - t) ^ 2) * math.pi * 2 * dir) % (math.pi * 2)
-								fn.writeSlotFrame(univ, item, slot, (1 - t) ^ 3, false, true)
-							end
-						else
+					local inGroupB = item.Index > GROUP_SIZE
+					if (groupIdx == 0) ~= inGroupB then
+						local slot = slots[item.Index]
+						if slot and slot.running then
 							local dir = slot.reverse and -1 or 1
-							slot.phase = (slot.phase + stepDt * slot.speed * math.pi * 2 * dir) % (math.pi * 2)
-							fn.writeSlotFrame(univ, item, slot, 1, false, false)
+							if slot.stopping then
+								slot.stopElapsed += stepDt * 2
+								local t = math.clamp(slot.stopElapsed / math.max(0.05, slot.stopDuration), 0, 1)
+								if t >= 1 then
+									slot.running, slot.stopping = false, false
+									if slot.restoreOnStop then fn.restoreShapeBase(univ, item, slot, true) end
+								else
+									slot.phase = (slot.phase + stepDt * 2 * slot.speed * ((1 - t) ^ 2) * math.pi * 2 * dir) % (math.pi * 2)
+									fn.writeSlotFrame(univ, item, slot, (1 - t) ^ 3, false, true)
+								end
+							else
+								slot.phase = (slot.phase + stepDt * 2 * slot.speed * math.pi * 2 * dir) % (math.pi * 2)
+								fn.writeSlotFrame(univ, item, slot, 1, false, true)
+							end
 						end
 					end
 				end
 			end
 		end
-		if doneStop then fn.refreshShapeUI(); fn.setLiveStatus("Shape rem pakem selesai") end
 	end)
 
 	fn.applySceneSnapshot = function(univ: number, snap: any, durSec: number?)
