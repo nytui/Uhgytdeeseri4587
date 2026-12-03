@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Chase Anti-Blong + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project
+-- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Multi-Job Chase Timpa + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -174,6 +174,16 @@ local state = {
 
 local fn = {} :: { [string]: (...any) -> any }
 
+local function resolveChaseModeIdx(rawIdx: any, fallbackIdx: number?): number
+	local fb = math.clamp(math.floor(fallbackIdx or 1), 1, #CHASE_MODES)
+	if type(rawIdx) ~= "number" then return fb end
+	local n = math.floor(rawIdx)
+	if n < 1 or n > #CHASE_MODES then
+		return fb
+	end
+	return n
+end
+
 local function normalizeNumberKeyMap(raw: any): { [number]: any }
 	local out: { [number]: any } = {}
 	if type(raw) ~= "table" then return out end
@@ -224,15 +234,16 @@ local function normalizeSceneSlot(rawSlot: any): any
 			end
 		end
 	end
+	local safeModeIdx = resolveChaseModeIdx(rawSlot.modeIdx or rawSlot.chaseModeIdx, state.chaseModeIdx)
 	return {
 		name = rawSlot.name or "Slot",
 		channelValues = deserializeChannelValues(rawSlot.channelValues),
 		shapeSnapshots = normShapes,
 		chaseRunning = rawSlot.chaseRunning == true,
-		chaseModeIdx = rawSlot.chaseModeIdx,
+		chaseModeIdx = safeModeIdx,
 		chaseStepDelay = rawSlot.chaseStepDelay,
 		chasePeakDimmer = rawSlot.chasePeakDimmer,
-		modeIdx = rawSlot.modeIdx,
+		modeIdx = safeModeIdx,
 		stepDelay = rawSlot.stepDelay,
 		peakDimmer = rawSlot.peakDimmer,
 		pulseMode = rawSlot.pulseMode,
@@ -331,7 +342,7 @@ do
 			addCount = state.addCount,
 			activeParam = state.activeParam,
 			paramRatios = state.paramRatios,
-			chaseModeIdx = state.chaseModeIdx,
+			chaseModeIdx = resolveChaseModeIdx(state.chaseModeIdx, 1),
 			chaseStepDelay = state.chaseStepDelay,
 			chasePeakDimmer = state.chasePeakDimmer,
 			chasePulseMode = state.chasePulseMode,
@@ -429,7 +440,7 @@ do
 			end
 		end
 
-		if type(data.chaseModeIdx) == "number" then state.chaseModeIdx = math.clamp(data.chaseModeIdx, 1, #CHASE_MODES) end
+		state.chaseModeIdx = resolveChaseModeIdx(data.chaseModeIdx, 1)
 		if type(data.chaseStepDelay) == "number" then state.chaseStepDelay = math.clamp(data.chaseStepDelay, 0.02, 1.0) end
 		if type(data.chasePeakDimmer) == "number" then state.chasePeakDimmer = math.clamp(data.chasePeakDimmer, 0, 255) end
 		if type(data.chasePulseMode) == "boolean" then state.chasePulseMode = data.chasePulseMode end
@@ -534,7 +545,7 @@ do
 			fn.stopAllShapesInUniverse(2, false, true)
 		end
 		if fn.stopDimmerChase then
-			fn.stopDimmerChase(false, true)
+			fn.stopDimmerChase(false, true, true)
 		end
 
 		applyDecodedPayload(data, s, data.projectName)
@@ -774,6 +785,7 @@ do
 	end
 end
 
+-- Chase Multi-Job Timpa Block (Chase, Conv, Counter, Blink, Flow, Alt + Reverse)
 do
 	fn.setLiveStatus = function(msg: string)
 		state.lastActionLabel = msg
@@ -786,6 +798,32 @@ do
 	end
 	fn.cancelDimmerBrake = function() state.dimmerBrakeToken += 1 end
 	fn.bumpChaseSession = function(): number state.chaseSession += 1; return state.chaseSession end
+
+	local chaseJobs: { [number]: any } = {}
+	local nextChaseJobId = 0
+	local fixtureChaseOwner: { [number]: number } = {}
+
+	fn.hasActiveChaseJobs = function(): boolean
+		for _, job in pairs(chaseJobs) do
+			if job and job.running then return true end
+		end
+		return false
+	end
+
+	fn.syncChaseUiState = function()
+		local anyActive = fn.hasActiveChaseJobs()
+		state.chaseRunning = anyActive
+		if not anyActive then state.activeChaseSlot = nil end
+		if state.ui.chaseToggleBtn then
+			if anyActive then
+				state.ui.chaseToggleBtn.Text = "STOP"
+				state.ui.chaseToggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 50)
+			else
+				state.ui.chaseToggleBtn.Text = "CHASE"
+				state.ui.chaseToggleBtn.BackgroundColor3 = Color3.fromRGB(42, 95, 65)
+			end
+		end
+	end
 
 	local function clearDimmerQueueForTargets(univ: number, targets: { any })
 		local dropKeys: { [string]: boolean } = {}
@@ -850,37 +888,40 @@ do
 		end)
 	end
 
-	fn.stopDimmerChase = function(zeroTargets: boolean?, immediateCut: boolean?)
-		fn.bumpChaseSession()
-		state.chaseRunning = false
-		state.activeChaseSlot = nil
-		if state.chaseThread then pcall(task.cancel, state.chaseThread); state.chaseThread = nil end
-		if state.ui.chaseToggleBtn then
-			state.ui.chaseToggleBtn.Text = "CHASE"
-			state.ui.chaseToggleBtn.BackgroundColor3 = Color3.fromRGB(42, 95, 65)
-		end
-		local targets = fn.getTargetFixtures()
-		if zeroTargets then
-			if immediateCut then
-				fn.cancelDimmerBrake()
-				clearDimmerQueueForTargets(state.universe, targets)
-				for _, item in ipairs(targets) do
-					local dimCh = fn.getDimmerChannel(item)
-					if dimCh then
-						state.lastSentVal[tostring(state.universe) .. ":" .. tostring(dimCh)] = nil
-						fn.sendChannelValue(state.universe, dimCh, 0, true)
-					end
+	local function brakeDetachedFixture(univ: number, item: any)
+		if not item then return end
+		local dimCh = fn.getDimmerChannel(item)
+		if not dimCh then return end
+		fn.ensureUniverse(univ)
+		local key = tostring(univ) .. ":" .. tostring(dimCh)
+		state.txQueueData[key] = nil
+		state.lastSentVal[key] = nil
+		fn.sendChannelValue(univ, dimCh, 0, true)
+	end
+
+	local function detachFixtureFromOldJob(fixtureIdx: number, brakeDetached: boolean?)
+		local oldJobId = fixtureChaseOwner[fixtureIdx]
+		if not oldJobId then return end
+		local oldJob = chaseJobs[oldJobId]
+		fixtureChaseOwner[fixtureIdx] = nil
+		if oldJob and oldJob.targets then
+			for i = #oldJob.targets, 1, -1 do
+				local entry = oldJob.targets[i]
+				if entry and entry.item and entry.item.Index == fixtureIdx then
+					local detachedItem = entry.item
+					local detachedUniv = oldJob.univ or state.universe
+					table.remove(oldJob.targets, i)
+					if brakeDetached then brakeDetachedFixture(detachedUniv, detachedItem) end
 				end
-				fn.flushAllDmxQueue()
-			else
-				fn.brakeDimmerPakem(state.universe, targets, BRAKE_DURATION)
 			end
-		else
-			clearDimmerQueueForTargets(state.universe, targets)
-		end
-		if state.ui.chaseStatusLabel then
-			local tList, explicitSel = fn.getTargetFixtures()
-			state.ui.chaseStatusLabel.Text = (CHASE_MODES[state.chaseModeIdx] or "Chase") .. " OFF • " .. fn.summarizeTargetsAndDimmers(tList, explicitSel)
+			if #oldJob.targets == 0 then
+				oldJob.running = false
+				if oldJob.thread then
+					pcall(task.cancel, oldJob.thread)
+					oldJob.thread = nil
+				end
+				chaseJobs[oldJobId] = nil
+			end
 		end
 	end
 
@@ -891,7 +932,7 @@ do
 		return idx
 	end
 
-	local function getStepDimmerMap(n: number, step: number, mode: string, peak: number): ({ [number]: number }, string)
+	local function getStepDimmerMap(n: number, step: number, mode: string, peak: number, reverse: boolean?): ({ [number]: number }, string)
 		local dimMap: { [number]: number } = {}
 		if n <= 0 then return dimMap, "Kosong" end
 		if mode == "Blink" then
@@ -913,80 +954,181 @@ do
 			dimMap[lIdx], dimMap[rIdx] = peak, peak
 			return dimMap, (lIdx == rIdx) and ("Mid#" .. tostring(lIdx)) or ("#" .. tostring(lIdx) .. "&" .. tostring(rIdx))
 		elseif mode == "Flow" then
-			local head = ((step - 1) % n) + 1
-			local tail1 = ((head - 2) % n) + 1
-			local tail2 = ((head - 3) % n) + 1
+			local rawHead = ((step - 1) % n) + 1
+			local head = mapReverse(n, rawHead, reverse)
+			local tail1 = mapReverse(n, ((rawHead - 2) % n) + 1, reverse)
+			local tail2 = mapReverse(n, ((rawHead - 3) % n) + 1, reverse)
 			dimMap[head] = peak
 			if n >= 2 then dimMap[tail1] = peak end
 			if n >= 3 then dimMap[tail2] = peak end
 			return dimMap, "FLOW#" .. tostring(head)
 		elseif mode == "Alt" then
 			local oddTurn = (step % 2 == 1)
+			if reverse then oddTurn = not oddTurn end
 			for i = 1, n do
 				if ((i % 2 == 1) == oddTurn) then dimMap[i] = peak end
 			end
 			return dimMap, oddTurn and "ODD" or "EVEN"
 		end
 		local rawIdx = ((step - 1) % n) + 1
-		local idx = mapReverse(n, rawIdx, state.chaseReverse)
+		local idx = mapReverse(n, rawIdx, reverse)
 		dimMap[idx] = peak
-		return dimMap, (state.chaseReverse and "REV#" or "FWD#") .. tostring(idx)
+		return dimMap, (reverse and "REV#" or "FWD#") .. tostring(idx)
 	end
 
 	fn.startDimmerChase = function(forcePulse: boolean?)
 		fn.cancelDimmerBrake()
-		local mySession = fn.bumpChaseSession()
-		if state.chaseThread then pcall(task.cancel, state.chaseThread); state.chaseThread = nil end
-		state.chaseRunning = true
+		fn.bumpChaseSession()
 		if forcePulse ~= nil then state.chasePulseMode = forcePulse end
-		if state.ui.chaseToggleBtn then
-			state.ui.chaseToggleBtn.Text = "STOP"
-			state.ui.chaseToggleBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 50)
+		state.chaseModeIdx = resolveChaseModeIdx(state.chaseModeIdx, 1)
+
+		local univ = state.universe
+		local targets, explicitSel = fn.getTargetFixtures()
+		local dimmerTargets: { { item: any, ch: number } } = {}
+		for _, item in ipairs(targets) do
+			local dimCh = fn.getDimmerChannel(item)
+			if dimCh then table.insert(dimmerTargets, { item = item, ch = dimCh }) end
 		end
-		state.chaseThread = task.spawn(function()
+
+		if #dimmerTargets == 0 then
+			if state.ui.chaseStatusLabel then
+				state.ui.chaseStatusLabel.Text = "Chase: Tidak ada Dimmer di target"
+			end
+			fn.syncChaseUiState()
+			return
+		end
+
+		for _, entry in ipairs(dimmerTargets) do
+			detachFixtureFromOldJob(entry.item.Index, true)
+		end
+
+		nextChaseJobId += 1
+		local jobId = nextChaseJobId
+		local job = {
+			id = jobId,
+			univ = univ,
+			running = true,
+			modeIdx = state.chaseModeIdx,
+			stepDelay = state.chaseStepDelay,
+			peakDimmer = state.chasePeakDimmer,
+			pulseMode = state.chasePulseMode,
+			reverse = state.chaseReverse,
+			targets = dimmerTargets,
+			thread = nil :: thread?,
+		}
+		chaseJobs[jobId] = job
+		for _, entry in ipairs(job.targets) do
+			fixtureChaseOwner[entry.item.Index] = jobId
+		end
+		fn.syncChaseUiState()
+
+		job.thread = task.spawn(function()
 			local step = 1
-			while state.chaseRunning and (state.chaseSession == mySession) do
-				local univ = state.universe
-				local targets, explicitSel = fn.getTargetFixtures()
-				local dimmerTargets = {}
-				for _, item in ipairs(targets) do
-					local dimCh = fn.getDimmerChannel(item)
-					if dimCh then table.insert(dimmerTargets, { item = item, ch = dimCh }) end
-				end
-				local n = #dimmerTargets
-				local mode = CHASE_MODES[state.chaseModeIdx] or "Chase"
+			while job.running and chaseJobs[job.id] == job do
+				local n = #job.targets
+				local mode = CHASE_MODES[job.modeIdx] or "Chase"
 				if n > 0 then
-					local dimMap, labelHit = getStepDimmerMap(n, step, mode, state.chasePeakDimmer)
-					for i, entry in ipairs(dimmerTargets) do
-						if not state.chaseRunning or (state.chaseSession ~= mySession) then return end
+					local dimMap, labelHit = getStepDimmerMap(n, step, mode, job.peakDimmer, job.reverse)
+					for i, entry in ipairs(job.targets) do
+						if not job.running or chaseJobs[job.id] ~= job then return end
 						local targetDim = dimMap[i] or 0
 						if targetDim > 0 then
-							fn.ensureShutterOpenIfNeeded(univ, entry.item, targetDim, false)
+							fn.ensureShutterOpenIfNeeded(job.univ, entry.item, targetDim, false)
 						end
-						fn.sendChannelValue(univ, entry.ch, targetDim, false)
+						fn.sendChannelValue(job.univ, entry.ch, targetDim, false)
 					end
-					if state.chasePulseMode or mode == "Blink" then
-						task.wait(math.max(0.015, math.min(0.04, state.chaseStepDelay * 0.3)))
-						for _, entry in ipairs(dimmerTargets) do
-							if not state.chaseRunning or (state.chaseSession ~= mySession) then return end
-							fn.sendChannelValue(univ, entry.ch, 0, false)
+					if job.pulseMode or mode == "Blink" then
+						task.wait(math.max(0.015, math.min(0.04, job.stepDelay * 0.3)))
+						for _, entry in ipairs(job.targets) do
+							if not job.running or chaseJobs[job.id] ~= job then return end
+							fn.sendChannelValue(job.univ, entry.ch, 0, false)
 						end
 					end
 					step += 1
 					if state.ui.chaseStatusLabel then
-						state.ui.chaseStatusLabel.Text = string.format("%s %s (%s/%d) • %.2fs", mode, labelHit, explicitSel and "Sel" or "All", n, state.chaseStepDelay)
+						state.ui.chaseStatusLabel.Text = string.format("%s %s (%s/%d) • %.2fs", mode, labelHit, explicitSel and "Sel" or "All", n, job.stepDelay)
 					end
-				elseif state.ui.chaseStatusLabel then
-					state.ui.chaseStatusLabel.Text = "Chase: Tidak ada Dimmer di target"
+				else
+					break
 				end
-				local elapsed, targetDelay = 0, math.max(0.02, state.chaseStepDelay)
+				local elapsed, targetDelay = 0, math.max(0.02, job.stepDelay)
 				while elapsed < targetDelay do
-					if not state.chaseRunning or (state.chaseSession ~= mySession) then return end
+					if not job.running or chaseJobs[job.id] ~= job then return end
 					local dt = math.min(0.02, targetDelay - elapsed)
-					task.wait(dt); elapsed += dt
+					task.wait(dt)
+					elapsed += dt
 				end
 			end
+			job.running = false
+			chaseJobs[job.id] = nil
+			fn.syncChaseUiState()
 		end)
+	end
+
+	fn.stopDimmerChase = function(zeroTargets: boolean?, immediateCut: boolean?, stopAllJobs: boolean?)
+		fn.bumpChaseSession()
+		local targets, explicitSel = fn.getTargetFixtures()
+		local stoppedItems: { any } = {}
+		local seenIdx: { [number]: boolean } = {}
+
+		if explicitSel and not stopAllJobs then
+			for _, item in ipairs(targets) do
+				if fixtureChaseOwner[item.Index] then
+					detachFixtureFromOldJob(item.Index, false)
+					if not seenIdx[item.Index] then
+						seenIdx[item.Index] = true
+						table.insert(stoppedItems, item)
+					end
+				end
+			end
+		else
+			for jobId, job in pairs(chaseJobs) do
+				if job then
+					job.running = false
+					if job.thread then
+						pcall(task.cancel, job.thread)
+						job.thread = nil
+					end
+					for _, entry in ipairs(job.targets or {}) do
+						if entry and entry.item and not seenIdx[entry.item.Index] then
+							seenIdx[entry.item.Index] = true
+							table.insert(stoppedItems, entry.item)
+						end
+					end
+				end
+				chaseJobs[jobId] = nil
+			end
+			table.clear(fixtureChaseOwner)
+		end
+
+		fn.syncChaseUiState()
+
+		if #stoppedItems > 0 then
+			if zeroTargets then
+				if immediateCut then
+					fn.cancelDimmerBrake()
+					clearDimmerQueueForTargets(state.universe, stoppedItems)
+					for _, item in ipairs(stoppedItems) do
+						local dimCh = fn.getDimmerChannel(item)
+						if dimCh then
+							state.lastSentVal[tostring(state.universe) .. ":" .. tostring(dimCh)] = nil
+							fn.sendChannelValue(state.universe, dimCh, 0, true)
+						end
+					end
+					fn.flushAllDmxQueue()
+				else
+					fn.brakeDimmerPakem(state.universe, stoppedItems, BRAKE_DURATION)
+				end
+			else
+				clearDimmerQueueForTargets(state.universe, stoppedItems)
+			end
+		end
+
+		if state.ui.chaseStatusLabel then
+			local tList, eSel = fn.getTargetFixtures()
+			local modeLabel = CHASE_MODES[resolveChaseModeIdx(state.chaseModeIdx, 1)] or "Chase"
+			state.ui.chaseStatusLabel.Text = modeLabel .. " OFF • " .. fn.summarizeTargetsAndDimmers(tList, eSel)
+		end
 	end
 end
 
@@ -1203,7 +1345,7 @@ do
 
 	local function finalizeCue(univ: number, snap: any)
 		fn.ensureUniverse(univ)
-		fn.stopDimmerChase(false, true)
+		fn.stopDimmerChase(false, true, true)
 		local rebuiltShapes = buildShapeSlotsFromSnapshot(univ, snap)
 		local skipCh = collectPanTiltSkipChannels(univ, rebuiltShapes)
 		local chMap = normalizeNumberKeyMap(snap and snap.channelValues)
@@ -1242,7 +1384,7 @@ do
 			end
 		end
 
-		state.chaseModeIdx = (snap and snap.chaseModeIdx) or state.chaseModeIdx
+		state.chaseModeIdx = resolveChaseModeIdx(snap and snap.chaseModeIdx, state.chaseModeIdx)
 		state.chaseStepDelay = (snap and snap.chaseStepDelay) or state.chaseStepDelay
 		state.chasePeakDimmer = (snap and snap.chasePeakDimmer) or state.chasePeakDimmer
 		if snap and snap.chaseRunning == true then
@@ -1296,7 +1438,7 @@ do
 		local useSplitGroups = (state.shapeSpread or 0) > 0
 		state.shapeFrame = (state.shapeFrame or 0) + 1
 		local GROUP_SIZE = 12
-		local groupIdx = state.shapeFrame % 2 -- 0 = grup A, 1 = grup B
+		local groupIdx = state.shapeFrame % 2
 		local dtMul = useSplitGroups and 2 or 1
 
 		for univ, list in pairs(state.patchedByUniv) do
@@ -1396,7 +1538,7 @@ do
 	fn.stopActiveCue = function(univ: number, snap: any)
 		fn.ensureUniverse(univ)
 		fn.cancelCueTransition()
-		fn.stopDimmerChase(false, true)
+		fn.stopDimmerChase(false, true, true)
 		fn.stopAllShapesInUniverse(univ, true, false)
 		local list = state.patchedByUniv[univ] or {}
 		if #list > 0 then fn.brakeDimmerPakem(univ, list, BRAKE_DURATION) end
@@ -1421,7 +1563,6 @@ do
 	end
 end
 
--- Load autosave sebelum bangun UI
 local loadedAutosave = fn.loadFromDisk()
 
 -- Build UI + Controllers
@@ -1523,7 +1664,7 @@ do
 	end)
 	clsB.MouseButton1Click:Connect(function()
 		fn.saveNowToDisk()
-		fn.cancelCueTransition(); fn.cancelDimmerBrake(); fn.stopAllShapesInUniverse(1, false, true); fn.stopDimmerChase(false, true)
+		fn.cancelCueTransition(); fn.cancelDimmerBrake(); fn.stopAllShapesInUniverse(1, false, true); fn.stopDimmerChase(false, true, true)
 		sg:Destroy()
 	end)
 
@@ -1553,18 +1694,27 @@ do
 		cueBtns[i] = b
 	end
 
-	local mNames = { "OFF", "CHASE", "CONV", "COUNTER", "BLINK", "FLOW" }
+	local mNames = { "OFF", "CHASE", "CONV", "COUNTER", "BLINK", "FLOW", "ALT" }
 	local mBtnW = (BODY_W - ((#mNames - 1) * 3)) / #mNames
 	for idx, mn in ipairs(mNames) do
 		local b = mBtn(pMain, UDim2.fromOffset(mBtnW, 24), UDim2.fromOffset((idx - 1) * (mBtnW + 3), 128), Color3.fromRGB(34, 42, 56), mn, Color3.fromRGB(225, 235, 250), 8)
 		modeBtns[mn] = b
 		b.MouseButton1Click:Connect(function()
-			if mn == "OFF" then fn.stopDimmerChase(true, false)
-			elseif mn == "CHASE" then state.chaseModeIdx = 1; fn.startDimmerChase(false)
-			elseif mn == "CONV" then state.chaseModeIdx = 2; fn.startDimmerChase(false)
-			elseif mn == "COUNTER" then state.chaseModeIdx = 3; fn.startDimmerChase(false)
-			elseif mn == "BLINK" then state.chaseModeIdx = 4; fn.startDimmerChase(true)
-			elseif mn == "FLOW" then state.chaseModeIdx = 5; fn.startDimmerChase(false) end
+			if mn == "OFF" then
+				fn.stopDimmerChase(true, false, false)
+			elseif mn == "CHASE" then
+				state.chaseModeIdx = 1; state.chasePulseMode = false; fn.startDimmerChase(false)
+			elseif mn == "CONV" then
+				state.chaseModeIdx = 2; state.chasePulseMode = false; fn.startDimmerChase(false)
+			elseif mn == "COUNTER" then
+				state.chaseModeIdx = 3; state.chasePulseMode = false; fn.startDimmerChase(false)
+			elseif mn == "BLINK" then
+				state.chaseModeIdx = 4; state.chasePulseMode = true; fn.startDimmerChase(true)
+			elseif mn == "FLOW" then
+				state.chaseModeIdx = 5; state.chasePulseMode = false; fn.startDimmerChase(false)
+			elseif mn == "ALT" then
+				state.chaseModeIdx = 6; state.chasePulseMode = false; fn.startDimmerChase(false)
+			end
 			fn.markAutosaveDirty()
 			fn.refreshMainSlotsUI()
 		end)
@@ -1576,7 +1726,7 @@ do
 			fn.ensureUniverse(state.universe)
 			local ex = state.chaseSlotsByUniv[state.universe][i]
 			if not ex then fn.setLiveStatus("CS" .. i .. " kosong"); return end
-			state.chaseModeIdx = ex.modeIdx or state.chaseModeIdx
+			state.chaseModeIdx = resolveChaseModeIdx(ex.modeIdx, state.chaseModeIdx)
 			state.chaseStepDelay = ex.stepDelay or state.chaseStepDelay
 			state.chasePeakDimmer = ex.peakDimmer or state.chasePeakDimmer
 			state.chasePulseMode = ex.pulseMode == true
@@ -1603,7 +1753,7 @@ do
 	end
 
 	local function holdBeam(on: boolean)
-		fn.cancelCueTransition(); fn.cancelDimmerBrake(); fn.stopDimmerChase(false, true)
+		fn.cancelCueTransition(); fn.cancelDimmerBrake(); fn.stopDimmerChase(false, true, true)
 		state.paramRatios.Dimmer = on and 1 or 0
 		for _, item in ipairs(state.patchedByUniv[state.universe] or {}) do
 			if on then fn.ensureShutterOpenIfNeeded(state.universe, item, MAX_VALUE, true) end
@@ -1716,6 +1866,8 @@ do
 			end
 		end
 
+		local safeModeIdx = resolveChaseModeIdx(state.chaseModeIdx, 1)
+
 		if opt.kind == "CUE" then
 			local chVals = {}
 			for _, it in ipairs(state.patchedByUniv[u] or {}) do
@@ -1729,8 +1881,8 @@ do
 				name = lbl,
 				channelValues = chVals,
 				shapeSnapshots = shSnaps,
-				chaseRunning = state.chaseRunning,
-				chaseModeIdx = state.chaseModeIdx,
+				chaseRunning = fn.hasActiveChaseJobs(),
+				chaseModeIdx = safeModeIdx,
 				chaseStepDelay = state.chaseStepDelay,
 				chasePeakDimmer = state.chasePeakDimmer,
 			}
@@ -1738,7 +1890,7 @@ do
 		elseif opt.kind == "CHASE" then
 			state.chaseSlotsByUniv[u][opt.slot] = {
 				name = lbl,
-				modeIdx = state.chaseModeIdx,
+				modeIdx = safeModeIdx,
 				stepDelay = state.chaseStepDelay,
 				peakDimmer = state.chasePeakDimmer,
 				pulseMode = state.chasePulseMode,
@@ -1758,7 +1910,7 @@ do
 				channelValues = chVals,
 				shapeSnapshots = shSnaps,
 				chaseRunning = false,
-				chaseModeIdx = state.chaseModeIdx,
+				chaseModeIdx = safeModeIdx,
 				chaseStepDelay = state.chaseStepDelay,
 				chasePeakDimmer = state.chasePeakDimmer,
 			}
@@ -1778,7 +1930,6 @@ do
 	local eBtn = mBtn(pPref, UDim2.fromOffset(68, 30), UDim2.fromOffset(212, 268), Color3.fromRGB(68, 46, 78), "Even", Color3.fromRGB(235, 185, 255), 10)
 	local aBtn = mBtn(pPref, UDim2.fromOffset(64, 30), UDim2.fromOffset(284, 268), Color3.fromRGB(36, 44, 60), "All", Color3.fromRGB(210, 225, 248), 10)
 
-	-- Baris Chase (tombol arah khusus Chase sejajar di samping kanan)
 	state.ui.chaseToggleBtn = mBtn(pPref, UDim2.fromOffset(56, 32), UDim2.fromOffset(0, 304), Color3.fromRGB(42, 95, 65), "CHASE", Color3.fromRGB(255, 255, 255), 10)
 	local chModeB = mBtn(pPref, UDim2.fromOffset(66, 32), UDim2.fromOffset(59, 304), Color3.fromRGB(34, 44, 62), "Chase", Color3.fromRGB(140, 220, 255), 10)
 	local chSlowB = mBtn(pPref, UDim2.fromOffset(24, 32), UDim2.fromOffset(128, 304), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
@@ -1786,7 +1937,6 @@ do
 	local chFastB = mBtn(pPref, UDim2.fromOffset(24, 32), UDim2.fromOffset(250, 304), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
 	local chDirB = mBtn(pPref, UDim2.fromOffset(77, 32), UDim2.fromOffset(277, 304), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
 
-	-- Bagian Shape (tombol arah khusus Shape tetap sejajar di samping kanan)
 	state.ui.shapeToggleBtn = mBtn(pPref, UDim2.fromOffset(82, 32), UDim2.fromOffset(0, 342), Color3.fromRGB(52, 84, 148), "OFF • SHAPE", Color3.fromRGB(255, 255, 255), 10)
 	state.ui.shapeTypeBtn = mBtn(pPref, UDim2.fromOffset(132, 32), UDim2.fromOffset(86, 342), Color3.fromRGB(34, 44, 62), "Circle", Color3.fromRGB(165, 225, 255), 10)
 	state.ui.shapeDirBtn = mBtn(pPref, UDim2.fromOffset(126, 32), UDim2.fromOffset(222, 342), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
@@ -1804,7 +1954,6 @@ do
 	local srPls = mBtn(pPref, UDim2.fromOffset(26, 32), UDim2.fromOffset(146, 418), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
 	local boPref = mBtn(pPref, UDim2.fromOffset(172, 32), UDim2.fromOffset(178, 418), Color3.fromRGB(135, 34, 42), "Blackout", Color3.fromRGB(255, 255, 255), 10)
 
-	-- Fader Spread di bagian bawah menu Shape
 	local sprTrack = Instance.new("Frame")
 	sprTrack.Size = UDim2.fromOffset(BODY_W - 6, 32)
 	sprTrack.Position = UDim2.fromOffset(0, 456)
@@ -1913,6 +2062,7 @@ do
 
 	fn.refreshMainSlotsUI = function()
 		local u = state.universe; fn.ensureUniverse(u)
+		local activeChase = fn.hasActiveChaseJobs()
 		for i = 1, CUE_SLOT_COUNT do
 			local s = state.cueSlotsByUniv[u][i]
 			cueBtns[i].Text = s and ("C" .. i .. "\n" .. s.name) or ("C" .. i .. "\nEMPTY")
@@ -1921,16 +2071,18 @@ do
 		for i = 1, CHASE_SLOT_COUNT do
 			local s = state.chaseSlotsByUniv[u][i]
 			chsBtns[i].Text = s and ("CS" .. i .. "\n" .. s.name) or ("CS" .. i .. "\nEMPTY")
-			chsBtns[i].BackgroundColor3 = s and ((state.activeChaseSlot == i and state.chaseRunning) and Color3.fromRGB(180, 95, 32) or Color3.fromRGB(46, 40, 28)) or Color3.fromRGB(26, 30, 39)
+			chsBtns[i].BackgroundColor3 = s and ((state.activeChaseSlot == i and activeChase) and Color3.fromRGB(180, 95, 32) or Color3.fromRGB(46, 40, 28)) or Color3.fromRGB(26, 30, 39)
 		end
 		for i = 1, STANDBY_SLOT_COUNT do
 			local s = state.standbySlotsByUniv[u][i]
 			sbyBtns[i].Text = s and ("SBY" .. i .. " • " .. s.name) or ("SBY" .. i .. " • EMPTY")
 			sbyBtns[i].BackgroundColor3 = s and ((state.activeStandbySlot == i) and Color3.fromRGB(42, 115, 78) or Color3.fromRGB(28, 46, 40)) or Color3.fromRGB(26, 34, 33)
 		end
-		local cm = CHASE_MODES[state.chaseModeIdx] or "Chase"
+		local cm = CHASE_MODES[resolveChaseModeIdx(state.chaseModeIdx, 1)] or "Chase"
 		for mn, mb in pairs(modeBtns) do
-			local hi = (mn == "OFF" and not state.chaseRunning) or (mn == "BLINK" and state.chaseRunning and (state.chasePulseMode or cm == "Blink")) or (state.chaseRunning and string.upper(cm) == mn)
+			local hi = (mn == "OFF" and not activeChase)
+				or (mn == "BLINK" and activeChase and (state.chasePulseMode or cm == "Blink"))
+				or (activeChase and string.upper(cm) == mn)
 			mb.BackgroundColor3 = hi and Color3.fromRGB(64, 118, 198) or Color3.fromRGB(34, 42, 56)
 		end
 		stLbl.Text = state.lastActionLabel
@@ -1977,6 +2129,7 @@ do
 			aBadge.Text = "U" .. state.universe .. " • " .. table.concat(badges, " ")
 			dBox.Text = fn.getProjectSlotSummary(state.projectSlot) .. " | " .. fn.summarizeTargetsAndDimmers(targets, expSel) .. "\n" .. slotCatalogLine .. "\n" .. table.concat(lines, "\n")
 		end
+		state.chaseModeIdx = resolveChaseModeIdx(state.chaseModeIdx, 1)
 		chModeB.Text = CHASE_MODES[state.chaseModeIdx] or "Chase"
 		chSpdL.Text = string.format("%.2fs (%.1fHz)", state.chaseStepDelay, 1 / math.max(0.02, state.chaseStepDelay))
 		chDirB.Text = state.chaseReverse and "REV ◀" or "FWD ▶"
@@ -2022,7 +2175,6 @@ do
 		fn.refreshSpreadUI()
 	end
 
-	-- Drag Window & Semua Fader
 	local activeDragKind: string? = nil
 	local activeInputObj: InputObject? = nil
 	local dStart = Vector2.zero
@@ -2115,7 +2267,7 @@ do
 		fn.refreshGridAndLabels()
 	end)
 	univB.MouseButton1Click:Connect(function()
-		fn.stopAllShapesInUniverse(state.universe, true, true); fn.stopDimmerChase(true, true)
+		fn.stopAllShapesInUniverse(state.universe, true, true); fn.stopDimmerChase(true, true, true)
 		state.universe = (state.universe == 1) and 2 or 1; state.selectedIndices = {}; state.activeBoxIndex = nil
 		fn.markAutosaveDirty()
 		fn.refreshGridAndLabels()
@@ -2150,11 +2302,11 @@ do
 	end)
 
 	state.ui.chaseToggleBtn.MouseButton1Click:Connect(function()
-		if state.chaseRunning then fn.stopDimmerChase(true, false); fn.setLiveStatus("Chase Rem Pakem...")
+		if fn.hasActiveChaseJobs() then fn.stopDimmerChase(true, false, false); fn.setLiveStatus("Chase Rem Pakem...")
 		else fn.startDimmerChase(false); fn.setLiveStatus("Chase ON") end
 		fn.refreshMainSlotsUI()
 	end)
-	chModeB.MouseButton1Click:Connect(function() state.chaseModeIdx = (state.chaseModeIdx % #CHASE_MODES) + 1; state.chasePulseMode = (CHASE_MODES[state.chaseModeIdx] == "Blink"); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	chModeB.MouseButton1Click:Connect(function() state.chaseModeIdx = (resolveChaseModeIdx(state.chaseModeIdx, 1) % #CHASE_MODES) + 1; state.chasePulseMode = (CHASE_MODES[state.chaseModeIdx] == "Blink"); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
 	chSlowB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay + 0.02, 0.02, 1.0); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
 	chFastB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay - 0.02, 0.02, 1.0); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
 	chDirB.MouseButton1Click:Connect(function()
@@ -2174,7 +2326,7 @@ do
 	srPls.MouseButton1Click:Connect(function() setSpreadDeg(state.shapeSpread + 15) end)
 
 	local function doBO()
-		fn.cancelCueTransition(); fn.stopDimmerChase(false, true); state.activeCueSlot = nil; state.paramRatios.Dimmer = 0
+		fn.cancelCueTransition(); fn.stopDimmerChase(false, true, true); state.activeCueSlot = nil; state.paramRatios.Dimmer = 0
 		fn.brakeDimmerPakem(state.universe, state.patchedByUniv[state.universe] or {}, BRAKE_DURATION)
 		fn.markAutosaveDirty()
 		fn.setLiveStatus("BLACKOUT Rem Pakem..."); fn.syncParamAndFader(); fn.refreshMainSlotsUI()
@@ -2189,14 +2341,13 @@ do
 		fn.flushAllDmxQueue(); fn.markAutosaveDirty(); fn.setLiveStatus("ALL DIM 255"); fn.syncParamAndFader()
 	end)
 	cPat.MouseButton1Click:Connect(function()
-		fn.stopAllShapesInUniverse(state.universe, false, true); fn.stopDimmerChase(false, true)
+		fn.stopAllShapesInUniverse(state.universe, false, true); fn.stopDimmerChase(false, true, true)
 		state.patchedByUniv[state.universe], state.shapeSlotsByUniv[state.universe], state.selectedIndices, state.activeBoxIndex = {}, {}, {}, nil
 		buffer.fill(state.univBuffers[state.universe], 0, 0, MAX_CHANNELS)
 		fn.markAutosaveDirty()
 		fn.refreshGridAndLabels()
 	end)
 
-	-- Terapkan nilai ratio yang tersimpan ke fixture yang sudah ke-load saat start
 	if loadedAutosave then
 		for u, list in pairs(state.patchedByUniv) do
 			for _, item in ipairs(list) do
