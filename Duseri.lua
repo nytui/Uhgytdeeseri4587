@@ -1784,7 +1784,7 @@ do
 	local chSpdL = mInfo(pPref, UDim2.fromOffset(124, 32), UDim2.fromOffset(186, 304), "0.12s (8.3Hz)", Color3.fromRGB(135, 220, 255), 10)
 	local chFastB = mBtn(pPref, UDim2.fromOffset(30, 32), UDim2.fromOffset(314, 304), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
 
-	-- Bagian Shape
+	-- Bagian Shape (tombol arah khusus Shape: shapeDirBtn)
 	state.ui.shapeToggleBtn = mBtn(pPref, UDim2.fromOffset(82, 32), UDim2.fromOffset(0, 342), Color3.fromRGB(52, 84, 148), "OFF • SHAPE", Color3.fromRGB(255, 255, 255), 10)
 	state.ui.shapeTypeBtn = mBtn(pPref, UDim2.fromOffset(132, 32), UDim2.fromOffset(86, 342), Color3.fromRGB(34, 44, 62), "Circle", Color3.fromRGB(165, 225, 255), 10)
 	state.ui.shapeDirBtn = mBtn(pPref, UDim2.fromOffset(126, 32), UDim2.fromOffset(222, 342), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
@@ -1829,6 +1829,10 @@ do
 	sprVal.TextColor3 = Color3.fromRGB(255, 245, 215); sprVal.Font = Enum.Font.GothamBold; sprVal.TextSize = 12
 	sprVal.TextXAlignment = Enum.TextXAlignment.Right; sprVal.Parent = sprTrack
 	state.ui.spreadVal = sprVal
+
+	-- Tombol arah khusus Chase (chDirB) di baris bawah Spread
+	local chDirB = mBtn(pPref, UDim2.fromOffset(172, 32), UDim2.fromOffset(0, 492), Color3.fromRGB(34, 62, 52), "CHASE FWD ▶", Color3.fromRGB(185, 255, 210), 10)
+	pPref.CanvasSize = UDim2.fromOffset(0, 536)
 
 	-- Reel 2 Tab + 20-Slot Project Manager
 	state.ui.chaseStatusLabel = mInfo(pReel, UDim2.fromOffset(BODY_W - 6, 32), UDim2.fromOffset(0, 0), "REEL 2 • Chase OFF", Color3.fromRGB(165, 220, 255), 10)
@@ -1894,10 +1898,6 @@ do
 
 	local dBox = mInfo(pReel, UDim2.fromOffset(BODY_W - 6, 256), UDim2.fromOffset(0, 136), "Belum ada fixture.", Color3.fromRGB(190, 205, 228), 11)
 	dBox.Font = Enum.Font.Code; dBox.TextXAlignment = Enum.TextXAlignment.Left; dBox.TextYAlignment = Enum.TextYAlignment.Top; dBox.TextWrapped = true
-
-	-- Tombol arah Chase (FWD / REV) di bawah Spread
-	local chDirB = mBtn(pPref, UDim2.fromOffset(120, 32), UDim2.fromOffset(0, 492), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
-	pPref.CanvasSize = UDim2.fromOffset(0, 536)
 
 	fn.syncParamAndFader = function()
 		local r = math.clamp(state.paramRatios[state.activeParam] or 0, 0, 1)
@@ -1979,7 +1979,7 @@ do
 		end
 		chModeB.Text = CHASE_MODES[state.chaseModeIdx] or "Chase"
 		chSpdL.Text = string.format("%.2fs (%.1fHz)", state.chaseStepDelay, 1 / math.max(0.02, state.chaseStepDelay))
-		chDirB.Text = state.chaseReverse and "REV ◀" or "FWD ▶"
+		chDirB.Text = state.chaseReverse and "CHASE REV ◀" or "CHASE FWD ▶"
 		chDirB.BackgroundColor3 = state.chaseReverse and Color3.fromRGB(110, 56, 36) or Color3.fromRGB(34, 62, 52)
 		syncProjectSlotUI()
 		fn.refreshShapeUI(); fn.refreshMainSlotsUI(); fn.syncParamAndFader()
