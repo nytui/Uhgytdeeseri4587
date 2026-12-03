@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Group Shape + Chase Anti-Blong + Instant Snap Cue + Chase FwRev + 20-Slot Project
+-- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Group Shape + Chase Anti-Blong + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -108,7 +108,7 @@ local PARAM_META: { [string]: { label: string, kind: string } } = {
 local AVAILABLE_DEVICE_TYPES = {
 	"ClaraS14", "Wallwasher_24X3W", "StrobeBar_192_Segment", "STROBE_1000W", "Parled", "Blinder",
 }
-local CHASE_MODES = { "Chase", "Conv", "Counter", "Blink", "FwRev" }
+local CHASE_MODES = { "Chase", "Conv", "Counter", "Blink", "Flow", "Alt" }
 local SHAPE_TYPES = { "Circle", "Figure8", "Wave", "Sweep" }
 
 local state = {
@@ -912,11 +912,20 @@ do
 			local lIdx, rIdx = p, n - p + 1
 			dimMap[lIdx], dimMap[rIdx] = peak, peak
 			return dimMap, (lIdx == rIdx) and ("Mid#" .. tostring(lIdx)) or ("#" .. tostring(lIdx) .. "&" .. tostring(rIdx))
-		elseif mode == "FwRev" then
-			local rawIdx = ((step - 1) % n) + 1
-			local idx = mapReverse(n, rawIdx, state.chaseReverse)
-			dimMap[idx] = peak
-			return dimMap, (state.chaseReverse and "REV#" or "FWD#") .. tostring(idx)
+		elseif mode == "Flow" then
+			local head = ((step - 1) % n) + 1
+			local tail1 = ((head - 2) % n) + 1
+			local tail2 = ((head - 3) % n) + 1
+			dimMap[head] = peak
+			if n >= 2 then dimMap[tail1] = peak end
+			if n >= 3 then dimMap[tail2] = peak end
+			return dimMap, "FLOW#" .. tostring(head)
+		elseif mode == "Alt" then
+			local oddTurn = (step % 2 == 1)
+			for i = 1, n do
+				if ((i % 2 == 1) == oddTurn) then dimMap[i] = peak end
+			end
+			return dimMap, oddTurn and "ODD" or "EVEN"
 		end
 		local rawIdx = ((step - 1) % n) + 1
 		local idx = mapReverse(n, rawIdx, state.chaseReverse)
@@ -1490,7 +1499,7 @@ do
 	local pMain = Instance.new("Frame"); pMain.Size = UDim2.fromScale(1, 1); pMain.BackgroundTransparency = 1; pMain.Visible = true; pMain.ZIndex = 4; pMain.Parent = vp
 	local pPref = Instance.new("ScrollingFrame")
 	pPref.Size = UDim2.fromScale(1, 1); pPref.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pPref.BorderSizePixel = 0
-	pPref.ScrollBarThickness = 4; pPref.ScrollingEnabled = true; pPref.Active = true; pPref.Visible = false; pPref.ZIndex = 5; pPref.CanvasSize = UDim2.fromOffset(0, 500); pPref.Parent = vp
+	pPref.ScrollBarThickness = 4; pPref.ScrollingEnabled = true; pPref.Active = true; pPref.Visible = false; pPref.ZIndex = 5; pPref.CanvasSize = UDim2.fromOffset(0, 536); pPref.Parent = vp
 	local pReel = Instance.new("ScrollingFrame")
 	pReel.Size = UDim2.fromScale(1, 1); pReel.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pReel.BorderSizePixel = 0
 	pReel.ScrollBarThickness = 4; pReel.ScrollingEnabled = true; pReel.Active = true; pReel.Visible = false; pReel.ZIndex = 5; pReel.CanvasSize = UDim2.fromOffset(0, 398); pReel.Parent = vp
