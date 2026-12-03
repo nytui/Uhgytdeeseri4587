@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Group Shape + Chase Anti-Blong + Instant Snap Cue + 20-Slot Project
+-- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Group Shape + Chase Anti-Blong + Instant Snap Cue + Chase FwRev + 20-Slot Project
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -108,7 +108,7 @@ local PARAM_META: { [string]: { label: string, kind: string } } = {
 local AVAILABLE_DEVICE_TYPES = {
 	"ClaraS14", "Wallwasher_24X3W", "StrobeBar_192_Segment", "STROBE_1000W", "Parled", "Blinder",
 }
-local CHASE_MODES = { "Chase", "Conv", "Counter", "Blink", "Flow" }
+local CHASE_MODES = { "Chase", "Conv", "Counter", "Blink", "FwRev" }
 local SHAPE_TYPES = { "Circle", "Figure8", "Wave", "Sweep" }
 
 local state = {
@@ -138,6 +138,7 @@ local state = {
 	chaseStepDelay = 0.12,
 	chasePeakDimmer = 255,
 	chasePulseMode = false,
+	chaseReverse = false,
 	chaseThread = nil :: thread?,
 	dimmerBrakeToken = 0,
 	shapeTypeIdx = 1,
@@ -334,6 +335,7 @@ do
 			chaseStepDelay = state.chaseStepDelay,
 			chasePeakDimmer = state.chasePeakDimmer,
 			chasePulseMode = state.chasePulseMode,
+			chaseReverse = state.chaseReverse,
 			shapeTypeIdx = state.shapeTypeIdx,
 			shapeSize = state.shapeSize,
 			shapeSpeed = state.shapeSpeed,
@@ -431,6 +433,7 @@ do
 		if type(data.chaseStepDelay) == "number" then state.chaseStepDelay = math.clamp(data.chaseStepDelay, 0.02, 1.0) end
 		if type(data.chasePeakDimmer) == "number" then state.chasePeakDimmer = math.clamp(data.chasePeakDimmer, 0, 255) end
 		if type(data.chasePulseMode) == "boolean" then state.chasePulseMode = data.chasePulseMode end
+		if type(data.chaseReverse) == "boolean" then state.chaseReverse = data.chaseReverse end
 
 		if type(data.shapeTypeIdx) == "number" then state.shapeTypeIdx = math.clamp(data.shapeTypeIdx, 1, #SHAPE_TYPES) end
 		if type(data.shapeSize) == "number" then state.shapeSize = math.clamp(data.shapeSize, 5, 255) end
@@ -881,24 +884,19 @@ do
 		end
 	end
 
+	local function mapReverse(n: number, idx: number, rev: boolean?): number
+		if rev and n > 0 then
+			return n - idx + 1
+		end
+		return idx
+	end
+
 	local function getStepDimmerMap(n: number, step: number, mode: string, peak: number): ({ [number]: number }, string)
 		local dimMap: { [number]: number } = {}
 		if n <= 0 then return dimMap, "Kosong" end
 		if mode == "Blink" then
 			for i = 1, n do dimMap[i] = peak end
 			return dimMap, "ALL-PULSE"
-		elseif mode == "Flow" then
-			local head = ((step - 1) % n) + 1
-			local tail1 = ((head - 2) % n) + 1
-			local tail2 = ((head - 3) % n) + 1
-			if n >= 3 then
-				dimMap[tail2] = peak * 0.20
-			end
-			if n >= 2 then
-				dimMap[tail1] = peak * 0.55
-			end
-			dimMap[head] = peak
-			return dimMap, "FLOW#" .. tostring(head)
 		elseif mode == "Conv" then
 			local pairsCount = math.ceil(n / 2)
 			local p = ((step - 1) % pairsCount) + 1
@@ -914,10 +912,16 @@ do
 			local lIdx, rIdx = p, n - p + 1
 			dimMap[lIdx], dimMap[rIdx] = peak, peak
 			return dimMap, (lIdx == rIdx) and ("Mid#" .. tostring(lIdx)) or ("#" .. tostring(lIdx) .. "&" .. tostring(rIdx))
+		elseif mode == "FwRev" then
+			local rawIdx = ((step - 1) % n) + 1
+			local idx = mapReverse(n, rawIdx, state.chaseReverse)
+			dimMap[idx] = peak
+			return dimMap, (state.chaseReverse and "REV#" or "FWD#") .. tostring(idx)
 		end
-		local idx = ((step - 1) % n) + 1
+		local rawIdx = ((step - 1) % n) + 1
+		local idx = mapReverse(n, rawIdx, state.chaseReverse)
 		dimMap[idx] = peak
-		return dimMap, "#" .. tostring(idx)
+		return dimMap, (state.chaseReverse and "REV#" or "FWD#") .. tostring(idx)
 	end
 
 	fn.startDimmerChase = function(forcePulse: boolean?)
@@ -1486,7 +1490,7 @@ do
 	local pMain = Instance.new("Frame"); pMain.Size = UDim2.fromScale(1, 1); pMain.BackgroundTransparency = 1; pMain.Visible = true; pMain.ZIndex = 4; pMain.Parent = vp
 	local pPref = Instance.new("ScrollingFrame")
 	pPref.Size = UDim2.fromScale(1, 1); pPref.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pPref.BorderSizePixel = 0
-	pPref.ScrollBarThickness = 4; pPref.ScrollingEnabled = true; pPref.Active = true; pPref.Visible = false; pPref.ZIndex = 5; pPref.CanvasSize = UDim2.fromOffset(0, 494); pPref.Parent = vp
+	pPref.ScrollBarThickness = 4; pPref.ScrollingEnabled = true; pPref.Active = true; pPref.Visible = false; pPref.ZIndex = 5; pPref.CanvasSize = UDim2.fromOffset(0, 500); pPref.Parent = vp
 	local pReel = Instance.new("ScrollingFrame")
 	pReel.Size = UDim2.fromScale(1, 1); pReel.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pReel.BorderSizePixel = 0
 	pReel.ScrollBarThickness = 4; pReel.ScrollingEnabled = true; pReel.Active = true; pReel.Visible = false; pReel.ZIndex = 5; pReel.CanvasSize = UDim2.fromOffset(0, 398); pReel.Parent = vp
@@ -1882,6 +1886,10 @@ do
 	local dBox = mInfo(pReel, UDim2.fromOffset(BODY_W - 6, 256), UDim2.fromOffset(0, 136), "Belum ada fixture.", Color3.fromRGB(190, 205, 228), 11)
 	dBox.Font = Enum.Font.Code; dBox.TextXAlignment = Enum.TextXAlignment.Left; dBox.TextYAlignment = Enum.TextYAlignment.Top; dBox.TextWrapped = true
 
+	-- Tombol arah Chase (FWD / REV) di bawah Spread
+	local chDirB = mBtn(pPref, UDim2.fromOffset(120, 32), UDim2.fromOffset(0, 492), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
+	pPref.CanvasSize = UDim2.fromOffset(0, 536)
+
 	fn.syncParamAndFader = function()
 		local r = math.clamp(state.paramRatios[state.activeParam] or 0, 0, 1)
 		local meta = PARAM_META[state.activeParam] or { label = state.activeParam, kind = "dmx" }
@@ -1962,6 +1970,8 @@ do
 		end
 		chModeB.Text = CHASE_MODES[state.chaseModeIdx] or "Chase"
 		chSpdL.Text = string.format("%.2fs (%.1fHz)", state.chaseStepDelay, 1 / math.max(0.02, state.chaseStepDelay))
+		chDirB.Text = state.chaseReverse and "REV ◀" or "FWD ▶"
+		chDirB.BackgroundColor3 = state.chaseReverse and Color3.fromRGB(110, 56, 36) or Color3.fromRGB(34, 62, 52)
 		syncProjectSlotUI()
 		fn.refreshShapeUI(); fn.refreshMainSlotsUI(); fn.syncParamAndFader()
 	end
@@ -2138,6 +2148,11 @@ do
 	chModeB.MouseButton1Click:Connect(function() state.chaseModeIdx = (state.chaseModeIdx % #CHASE_MODES) + 1; state.chasePulseMode = (CHASE_MODES[state.chaseModeIdx] == "Blink"); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
 	chSlowB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay + 0.02, 0.02, 1.0); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
 	chFastB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay - 0.02, 0.02, 1.0); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	chDirB.MouseButton1Click:Connect(function()
+		state.chaseReverse = not state.chaseReverse
+		fn.markAutosaveDirty()
+		fn.refreshGridAndLabels()
+	end)
 
 	state.ui.shapeToggleBtn.MouseButton1Click:Connect(function() fn.applyOrToggleTargetsShape(false, true); fn.refreshGridAndLabels() end)
 	state.ui.shapeTypeBtn.MouseButton1Click:Connect(function() state.shapeTypeIdx = (state.shapeTypeIdx % #SHAPE_TYPES) + 1; fn.markAutosaveDirty(); fn.refreshShapeUI() end)
