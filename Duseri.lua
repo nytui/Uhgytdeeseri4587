@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Group Shape + Chase Anti-Blong + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project
+-- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Chase Anti-Blong + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
