@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + 2-Group Shape + Chase Anti-Blong + 20-Slot Project
+-- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Group Shape + Chase Anti-Blong + Instant Snap Cue + 20-Slot Project
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -977,7 +977,7 @@ do
 	end
 end
 
--- Shape Engine with Pearl 1024-style spread distribution + Anti-Geter
+-- Shape Engine with Pearl 1024-style spread distribution + Smart 2-Group + Anti-Geter
 do
 	local function evalShape(shapeName: string, theta: number, sizeVal: number): (number, number)
 		local amp = (sizeVal * 0.5) / MAX_VALUE
@@ -1108,7 +1108,11 @@ do
 			if not (s and s.running and not s.stopping) then activeRun = false end
 			if s and s.running and s.stopping then activeStop = true end
 		end
-		if forceTurnOff or activeRun or activeStop then
+		if activeStop then
+			fn.setLiveStatus("Tunggu rem pakem selesai...")
+			return
+		end
+		if forceTurnOff or activeRun then
 			for _, item in ipairs(targets) do
 				local s = slots[item.Index]
 				if s and s.running then s.stopping, s.stopElapsed, s.stopDuration, s.restoreOnStop = true, 0, BRAKE_DURATION, wantRestore end
@@ -1133,8 +1137,9 @@ do
 		end
 		for _, item in ipairs(targets) do
 			local slot = slots[item.Index]
-			if slot and slot.running then fn.writeSlotFrame(univ, item, slot, 1, false, true) end
+			if slot and slot.running then fn.writeSlotFrame(univ, item, slot, 1, true, true) end
 		end
+		fn.flushDmxQueue(64)
 		fn.setLiveStatus("Shape ON • " .. sName .. " (Spr " .. tostring(state.shapeSpread) .. "°)")
 		fn.refreshShapeUI()
 	end
@@ -1275,31 +1280,37 @@ do
 		local stepDt = state.shapeAccum
 		state.shapeAccum = 0
 
+		local useSplitGroups = (state.shapeSpread or 0) > 0
 		state.shapeFrame = (state.shapeFrame or 0) + 1
 		local GROUP_SIZE = 12
 		local groupIdx = state.shapeFrame % 2 -- 0 = grup A, 1 = grup B
+		local dtMul = useSplitGroups and 2 or 1
 
 		for univ, list in pairs(state.patchedByUniv) do
 			local slots = state.shapeSlotsByUniv[univ]
 			if slots then
 				for _, item in ipairs(list) do
-					local inGroupB = item.Index > GROUP_SIZE
-					if (groupIdx == 0) ~= inGroupB then
-						local slot = slots[item.Index]
-						if slot and slot.running then
+					local slot = slots[item.Index]
+					if slot and slot.running then
+						local allowThisTick = true
+						if useSplitGroups and (slot.spread or 0) > 0 then
+							local inGroupB = item.Index > GROUP_SIZE
+							allowThisTick = ((groupIdx == 0) ~= inGroupB)
+						end
+						if allowThisTick then
 							local dir = slot.reverse and -1 or 1
 							if slot.stopping then
-								slot.stopElapsed += stepDt * 2
+								slot.stopElapsed += stepDt * dtMul
 								local t = math.clamp(slot.stopElapsed / math.max(0.05, slot.stopDuration), 0, 1)
 								if t >= 1 then
 									slot.running, slot.stopping = false, false
 									if slot.restoreOnStop then fn.restoreShapeBase(univ, item, slot, true) end
 								else
-									slot.phase = (slot.phase + stepDt * 2 * slot.speed * ((1 - t) ^ 2) * math.pi * 2 * dir) % (math.pi * 2)
+									slot.phase = (slot.phase + stepDt * dtMul * slot.speed * ((1 - t) ^ 2) * math.pi * 2 * dir) % (math.pi * 2)
 									fn.writeSlotFrame(univ, item, slot, (1 - t) ^ 3, false, true)
 								end
 							else
-								slot.phase = (slot.phase + stepDt * 2 * slot.speed * math.pi * 2 * dir) % (math.pi * 2)
+								slot.phase = (slot.phase + stepDt * dtMul * slot.speed * math.pi * 2 * dir) % (math.pi * 2)
 								fn.writeSlotFrame(univ, item, slot, 1, false, true)
 							end
 						end
@@ -1337,14 +1348,31 @@ do
 			end
 		end
 
+		local INSTANT_KEYS = { "Color", "Effect", "Effect2", "Speed", "Shutter", "Gobo", "Prism", "PrismRot" }
+		local instantCh = {}
+		for _, item in ipairs(list) do
+			for _, key in ipairs(INSTANT_KEYS) do
+				local off = item.Profile[key]
+				if type(off) == "number" then
+					instantCh[item.Address + off] = true
+				end
+			end
+		end
+
 		local buf = state.univBuffers[univ]
 		local sVals, tVals = {}, {}
 		for ch, tVal in pairs(cleanSnap.channelValues or {}) do
 			if type(ch) == "number" and ch >= 1 and ch <= MAX_CHANNELS and not skipCh[ch] then
-				sVals[ch] = buffer.readu8(buf, ch - 1)
-				tVals[ch] = tVal
+				if instantCh[ch] then
+					fn.sendChannelValue(univ, ch, tVal, true)
+				else
+					sVals[ch] = buffer.readu8(buf, ch - 1)
+					tVals[ch] = tVal
+				end
 			end
 		end
+		fn.flushDmxQueue(64)
+
 		state.cueTransition = {
 			active = true, univ = univ, elapsed = 0, duration = dur,
 			startVals = sVals, targetVals = tVals, skipChannels = skipCh, pendingSnap = cleanSnap,
@@ -1992,7 +2020,7 @@ do
 		setSpreadDeg(r * SPREAD_MAX_DEG)
 	end
 	local function releaseDrag(inp: InputObject)
-		if activeInputObj == inp or inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType.Touch then
+		if activeInputObj == inp or inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
 			if activeDragKind == "WIN" then
 				state.winPosOffset = { x = mf.Position.X.Offset, y = mf.Position.Y.Offset }
 				fn.markAutosaveDirty()
