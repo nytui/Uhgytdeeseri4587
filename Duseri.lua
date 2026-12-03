@@ -1499,7 +1499,7 @@ do
 	local pMain = Instance.new("Frame"); pMain.Size = UDim2.fromScale(1, 1); pMain.BackgroundTransparency = 1; pMain.Visible = true; pMain.ZIndex = 4; pMain.Parent = vp
 	local pPref = Instance.new("ScrollingFrame")
 	pPref.Size = UDim2.fromScale(1, 1); pPref.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pPref.BorderSizePixel = 0
-	pPref.ScrollBarThickness = 4; pPref.ScrollingEnabled = true; pPref.Active = true; pPref.Visible = false; pPref.ZIndex = 5; pPref.CanvasSize = UDim2.fromOffset(0, 536); pPref.Parent = vp
+	pPref.ScrollBarThickness = 4; pPref.ScrollingEnabled = true; pPref.Active = true; pPref.Visible = false; pPref.ZIndex = 5; pPref.CanvasSize = UDim2.fromOffset(0, 572); pPref.Parent = vp
 	local pReel = Instance.new("ScrollingFrame")
 	pReel.Size = UDim2.fromScale(1, 1); pReel.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pReel.BorderSizePixel = 0
 	pReel.ScrollBarThickness = 4; pReel.ScrollingEnabled = true; pReel.Active = true; pReel.Visible = false; pReel.ZIndex = 5; pReel.CanvasSize = UDim2.fromOffset(0, 398); pReel.Parent = vp
@@ -1778,13 +1778,15 @@ do
 	local eBtn = mBtn(pPref, UDim2.fromOffset(68, 30), UDim2.fromOffset(212, 268), Color3.fromRGB(68, 46, 78), "Even", Color3.fromRGB(235, 185, 255), 10)
 	local aBtn = mBtn(pPref, UDim2.fromOffset(64, 30), UDim2.fromOffset(284, 268), Color3.fromRGB(36, 44, 60), "All", Color3.fromRGB(210, 225, 248), 10)
 
-	state.ui.chaseToggleBtn = mBtn(pPref, UDim2.fromOffset(64, 32), UDim2.fromOffset(0, 304), Color3.fromRGB(42, 95, 65), "CHASE", Color3.fromRGB(255, 255, 255), 10)
-	local chModeB = mBtn(pPref, UDim2.fromOffset(80, 32), UDim2.fromOffset(68, 304), Color3.fromRGB(34, 44, 62), "Chase", Color3.fromRGB(140, 220, 255), 10)
-	local chSlowB = mBtn(pPref, UDim2.fromOffset(30, 32), UDim2.fromOffset(152, 304), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
-	local chSpdL = mInfo(pPref, UDim2.fromOffset(124, 32), UDim2.fromOffset(186, 304), "0.12s (8.3Hz)", Color3.fromRGB(135, 220, 255), 10)
-	local chFastB = mBtn(pPref, UDim2.fromOffset(30, 32), UDim2.fromOffset(314, 304), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
+	-- Baris Chase (tombol arah khusus Chase sejajar di samping kanan)
+	state.ui.chaseToggleBtn = mBtn(pPref, UDim2.fromOffset(56, 32), UDim2.fromOffset(0, 304), Color3.fromRGB(42, 95, 65), "CHASE", Color3.fromRGB(255, 255, 255), 10)
+	local chModeB = mBtn(pPref, UDim2.fromOffset(66, 32), UDim2.fromOffset(59, 304), Color3.fromRGB(34, 44, 62), "Chase", Color3.fromRGB(140, 220, 255), 10)
+	local chSlowB = mBtn(pPref, UDim2.fromOffset(24, 32), UDim2.fromOffset(128, 304), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(240, 245, 255), 14)
+	local chSpdL = mInfo(pPref, UDim2.fromOffset(92, 32), UDim2.fromOffset(155, 304), "0.12s (8.3Hz)", Color3.fromRGB(135, 220, 255), 9)
+	local chFastB = mBtn(pPref, UDim2.fromOffset(24, 32), UDim2.fromOffset(250, 304), Color3.fromRGB(36, 42, 56), "+", Color3.fromRGB(240, 245, 255), 14)
+	local chDirB = mBtn(pPref, UDim2.fromOffset(77, 32), UDim2.fromOffset(277, 304), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
 
-	-- Bagian Shape (tombol arah khusus Shape: shapeDirBtn)
+	-- Bagian Shape (tombol arah khusus Shape tetap sejajar di samping kanan)
 	state.ui.shapeToggleBtn = mBtn(pPref, UDim2.fromOffset(82, 32), UDim2.fromOffset(0, 342), Color3.fromRGB(52, 84, 148), "OFF • SHAPE", Color3.fromRGB(255, 255, 255), 10)
 	state.ui.shapeTypeBtn = mBtn(pPref, UDim2.fromOffset(132, 32), UDim2.fromOffset(86, 342), Color3.fromRGB(34, 44, 62), "Circle", Color3.fromRGB(165, 225, 255), 10)
 	state.ui.shapeDirBtn = mBtn(pPref, UDim2.fromOffset(126, 32), UDim2.fromOffset(222, 342), Color3.fromRGB(34, 62, 52), "FWD ▶", Color3.fromRGB(185, 255, 210), 10)
@@ -1830,9 +1832,7 @@ do
 	sprVal.TextXAlignment = Enum.TextXAlignment.Right; sprVal.Parent = sprTrack
 	state.ui.spreadVal = sprVal
 
-	-- Tombol arah khusus Chase (chDirB) di baris bawah Spread
-	local chDirB = mBtn(pPref, UDim2.fromOffset(172, 32), UDim2.fromOffset(0, 492), Color3.fromRGB(34, 62, 52), "CHASE FWD ▶", Color3.fromRGB(185, 255, 210), 10)
-	pPref.CanvasSize = UDim2.fromOffset(0, 536)
+	pPref.CanvasSize = UDim2.fromOffset(0, 496)
 
 	-- Reel 2 Tab + 20-Slot Project Manager
 	state.ui.chaseStatusLabel = mInfo(pReel, UDim2.fromOffset(BODY_W - 6, 32), UDim2.fromOffset(0, 0), "REEL 2 • Chase OFF", Color3.fromRGB(165, 220, 255), 10)
@@ -1979,7 +1979,7 @@ do
 		end
 		chModeB.Text = CHASE_MODES[state.chaseModeIdx] or "Chase"
 		chSpdL.Text = string.format("%.2fs (%.1fHz)", state.chaseStepDelay, 1 / math.max(0.02, state.chaseStepDelay))
-		chDirB.Text = state.chaseReverse and "CHASE REV ◀" or "CHASE FWD ▶"
+		chDirB.Text = state.chaseReverse and "REV ◀" or "FWD ▶"
 		chDirB.BackgroundColor3 = state.chaseReverse and Color3.fromRGB(110, 56, 36) or Color3.fromRGB(34, 62, 52)
 		syncProjectSlotUI()
 		fn.refreshShapeUI(); fn.refreshMainSlotsUI(); fn.syncParamAndFader()
