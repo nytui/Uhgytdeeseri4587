@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Multi-Job Chase Timpa + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project + Selected-Only Save
+-- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Multi-Job Chase Timpa + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project + Selected-Only Save + Dimmer Home on Chase Stop
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -126,6 +126,7 @@ local state = {
 		Tilt = DEFAULT_BASE_TILT_RATIO, TiltFine = 0,
 		Color = 0, Gobo = 0, Prism = 0, PrismRot = 0, Focus = 0,
 	} :: { [string]: number },
+	dimmerHome = {} :: { [string]: number },
 	univBuffers = {} :: { [number]: buffer },
 	lastSendTime = {} :: { [string]: number },
 	lastSentVal = {} :: { [string]: number },
@@ -196,7 +197,6 @@ local function normalizeNumberKeyMap(raw: any): { [number]: any }
 	return out
 end
 
--- Simpan channel sebagai list pasangan eksplisit {ch, val}, bukan array polos
 local function serializeChannelValues(chMap: { [number]: number }): { { ch: number, val: number } }
 	local out = {}
 	for ch, val in pairs(chMap) do
@@ -207,7 +207,6 @@ local function serializeChannelValues(chMap: { [number]: number }): { { ch: numb
 	return out
 end
 
--- Baca balik: terima format baru (list {ch,val}) dan format lama (map)
 local function deserializeChannelValues(raw: any): { [number]: number }
 	local out: { [number]: number } = {}
 	if type(raw) ~= "table" then return out end
@@ -473,13 +472,14 @@ do
 							local sp = prof.Span or 8
 							local addr = math.clamp(math.floor(rawItem.Address), 1, MAX_CHANNELS)
 							local endAddr = type(rawItem.EndAddress) == "number" and rawItem.EndAddress or (addr + sp - 1)
-							table.insert(rebuilt, {
-								Index = i,
+							local idxVal = (type(rawItem.Index) == "number") and math.floor(rawItem.Index) or i
+							rebuilt[idxVal] = {
+								Index = idxVal,
 								Type = rawItem.Type,
 								Address = addr,
 								EndAddress = endAddr,
 								Profile = prof,
-							})
+							}
 						end
 					end
 					state.patchedByUniv[u] = rebuilt
@@ -785,7 +785,7 @@ do
 	end
 end
 
--- Chase Multi-Job Timpa Block (Chase, Conv, Counter, Blink, Flow, Alt + Reverse)
+-- Chase Multi-Job Timpa Block (Chase, Conv, Counter, Blink, Flow, Alt + Reverse + Dimmer Home on Stop)
 do
 	fn.setLiveStatus = function(msg: string)
 		state.lastActionLabel = msg
@@ -848,7 +848,7 @@ do
 		state.txCursor = 1
 	end
 
-	fn.brakeDimmerPakem = function(univ: number, targets: { any }, duration: number?)
+	fn.brakeDimmerPakem = function(univ: number, targets: { any }, duration: number?, toHome: boolean?)
 		fn.cancelDimmerBrake()
 		state.dimmerBrakeToken += 1
 		local myToken = state.dimmerBrakeToken
@@ -858,11 +858,16 @@ do
 
 		local buf = state.univBuffers[univ]
 		local startMap: { [number]: number } = {}
+		local targetMap: { [number]: number } = {}
 		for _, item in ipairs(targets) do
 			local dimCh = fn.getDimmerChannel(item)
 			if dimCh then
-				local v = buffer.readu8(buf, dimCh - 1)
-				if v > 0 then startMap[dimCh] = v end
+				startMap[dimCh] = buffer.readu8(buf, dimCh - 1)
+				if toHome then
+					targetMap[dimCh] = (state.dimmerHome and state.dimmerHome[tostring(univ) .. ":" .. tostring(dimCh)]) or MAX_VALUE
+				else
+					targetMap[dimCh] = 0
+				end
 			end
 		end
 		task.spawn(function()
@@ -870,20 +875,25 @@ do
 			while elapsed < dur do
 				if state.dimmerBrakeToken ~= myToken then return end
 				elapsed += RunService.Heartbeat:Wait()
-				local pakem = (1 - math.clamp(elapsed / dur, 0, 1)) ^ 2.2
-				for ch, startVal in pairs(startMap) do fn.sendChannelValue(univ, ch, startVal * pakem, true) end
+				local t = math.clamp(elapsed / dur, 0, 1)
+				local eased = 1 - (1 - t) ^ 2.2
+				for ch, s in pairs(startMap) do
+					fn.sendChannelValue(univ, ch, s + (targetMap[ch] - s) * eased, true)
+				end
 			end
 			if state.dimmerBrakeToken ~= myToken then return end
 			clearDimmerQueueForTargets(univ, targets)
+			local lastVal = 0
 			for _, item in ipairs(targets) do
 				local dimCh = fn.getDimmerChannel(item)
 				if dimCh then
 					state.lastSentVal[tostring(univ) .. ":" .. tostring(dimCh)] = nil
-					fn.sendChannelValue(univ, dimCh, 0, true)
+					lastVal = targetMap[dimCh]
+					fn.sendChannelValue(univ, dimCh, targetMap[dimCh], true)
 				end
 			end
 			fn.flushAllDmxQueue()
-			state.paramRatios.Dimmer = 0
+			state.paramRatios.Dimmer = lastVal / MAX_VALUE
 			if fn.syncParamAndFader then fn.syncParamAndFader() end
 		end)
 	end
@@ -996,6 +1006,17 @@ do
 			end
 			fn.syncChaseUiState()
 			return
+		end
+
+		fn.ensureUniverse(univ)
+		state.dimmerHome = state.dimmerHome or {}
+		local buf = state.univBuffers[univ]
+		for _, entry in ipairs(dimmerTargets) do
+			local key = tostring(univ) .. ":" .. tostring(entry.ch)
+			if state.dimmerHome[key] == nil then
+				local cur = buffer.readu8(buf, entry.ch - 1)
+				state.dimmerHome[key] = (cur > 0) and cur or MAX_VALUE
+			end
 		end
 
 		for _, entry in ipairs(dimmerTargets) do
@@ -1117,7 +1138,7 @@ do
 					end
 					fn.flushAllDmxQueue()
 				else
-					fn.brakeDimmerPakem(state.universe, stoppedItems, BRAKE_DURATION)
+					fn.brakeDimmerPakem(state.universe, stoppedItems, BRAKE_DURATION, true)
 				end
 			else
 				clearDimmerQueueForTargets(state.universe, stoppedItems)
