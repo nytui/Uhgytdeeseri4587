@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Multi-Job Chase Timpa + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project
+-- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Multi-Job Chase Timpa + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project + Selected-Only Save
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1831,6 +1831,15 @@ do
 	local sBox = Instance.new("TextBox"); sBox.Size = UDim2.fromOffset(278, 30); sBox.Position = UDim2.fromOffset(76, 232); sBox.BackgroundColor3 = Color3.fromRGB(24, 29, 39); sBox.PlaceholderText = "Nama Cue / Strobo / Standby..."; sBox.TextColor3 = Color3.fromRGB(240, 246, 255); sBox.Font = Enum.Font.GothamMedium; sBox.TextSize = 10; sBox.ZIndex = 7; sBox.Parent = pPref
 	Instance.new("UICorner", sBox).CornerRadius = UDim.new(0, 5)
 
+	local function getSelectedItemsForSave(u: number): { any }
+		local out = {}
+		local list = state.patchedByUniv[u] or {}
+		for idx, isSel in pairs(state.selectedIndices) do
+			if isSel and list[idx] then table.insert(out, list[idx]) end
+		end
+		return out
+	end
+
 	sOpen.MouseButton1Click:Connect(function()
 		kBtn.Text = (SAVE_TARGET_OPTIONS[state.saveOptionIdx].code) .. "  ▾"
 		nBox.Text = sBox.Text
@@ -1849,9 +1858,18 @@ do
 		local u = state.universe
 		fn.ensureUniverse(u)
 
+		local selItems = getSelectedItemsForSave(u)
+		if #selItems == 0 then
+			fn.setLiveStatus("Pilih fixture dulu sebelum save")
+			mOv.Visible = false
+			return
+		end
+		local selSet: { [number]: boolean } = {}
+		for _, it in ipairs(selItems) do selSet[it.Index] = true end
+
 		local shSnaps = {}
 		for idx, sSlot in pairs(state.shapeSlotsByUniv[u] or {}) do
-			if sSlot and sSlot.running then
+			if sSlot and sSlot.running and selSet[idx] then
 				shSnaps[idx] = {
 					running = true,
 					shapeName = sSlot.shapeName,
@@ -1870,7 +1888,7 @@ do
 
 		if opt.kind == "CUE" then
 			local chVals = {}
-			for _, it in ipairs(state.patchedByUniv[u] or {}) do
+			for _, it in ipairs(selItems) do
 				for k, off in pairs(it.Profile) do
 					if k ~= "Group" and k ~= "Span" and type(off) == "number" then
 						chVals[it.Address + off] = buffer.readu8(state.univBuffers[u], it.Address + off - 1)
@@ -1898,7 +1916,7 @@ do
 			state.activeChaseSlot = opt.slot
 		elseif opt.kind == "STANDBY" then
 			local chVals = {}
-			for _, it in ipairs(state.patchedByUniv[u] or {}) do
+			for _, it in ipairs(selItems) do
 				for k, off in pairs(it.Profile) do
 					if k ~= "Group" and k ~= "Span" and type(off) == "number" then
 						chVals[it.Address + off] = buffer.readu8(state.univBuffers[u], it.Address + off - 1)
