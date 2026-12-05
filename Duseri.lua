@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Hybrid Auto-Save Version (Safe for Delta & PC)
+-- DMX Controller UI (380x400) - 100% Safe Delta & PC Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -9,8 +9,13 @@ local HttpService = game:GetService("HttpService")
 local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local parentGui = player:WaitForChild("PlayerGui")
 
--- Safe File System Check for Delta / Mobile Executors
-local canWriteFiles = (typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfolder) == "function" and typeof(makefolder) == "function")
+-- Safe File System Check for Delta / Mobile
+local canWriteFiles = false
+pcall(function()
+	if type(writefile) == "function" and type(readfile) == "function" and type(isfolder) == "function" and type(makefolder) == "function" then
+		canWriteFiles = true
+	end
+end)
 
 local SAVE_FILE_NAME = "DMXController_SaveData.json"
 
@@ -216,28 +221,27 @@ local function normalizeSceneSlot(rawSlot)
 	}
 end
 
--- Save / Load Auto System
 do
 	fn.saveProjectData = function()
 		if not canWriteFiles then return end
-		local pData = {
-			projectName = state.projectName,
-			projectSlot = state.projectSlot,
-			universes = {}
-		}
-		for univ = 1, 2 do
-			local cList = {}
-			for _, item in ipairs(state.patchedByUniv[univ] or {}) do
-				table.insert(cList, { Type = item.Type, Address = item.Address, EndAddress = item.EndAddress })
-			end
-			pData.universes[tostring(univ)] = {
-				patched = cList,
-				cues = state.cueSlotsByUniv[univ] or {},
-				chases = state.chaseSlotsByUniv[univ] or {},
-				standbys = state.standbySlotsByUniv[univ] or {},
-			}
-		end
 		pcall(function()
+			local pData = {
+				projectName = state.projectName,
+				projectSlot = state.projectSlot,
+				universes = {}
+			}
+			for univ = 1, 2 do
+				local cList = {}
+				for _, item in ipairs(state.patchedByUniv[univ] or {}) do
+					table.insert(cList, { Type = item.Type, Address = item.Address, EndAddress = item.EndAddress })
+				end
+				pData.universes[tostring(univ)] = {
+					patched = cList,
+					cues = state.cueSlotsByUniv[univ] or {},
+					chases = state.chaseSlotsByUniv[univ] or {},
+					standbys = state.standbySlotsByUniv[univ] or {},
+				}
+			end
 			if not isfolder("DMXController") then makefolder("DMXController") end
 			writefile("DMXController/" .. SAVE_FILE_NAME, HttpService:JSONEncode(pData))
 		end)
@@ -257,7 +261,7 @@ do
 						for univStr, uData in pairs(data.universes) do
 							local u = tonumber(univStr)
 							if u then
-								fn.ensureUniverse(u)
+								if not state.patchedByUniv[u] then state.patchedByUniv[u] = {} end
 								if uData.patched then
 									state.patchedByUniv[u] = {}
 									for _, pInfo in ipairs(uData.patched) do
@@ -272,16 +276,19 @@ do
 									end
 								end
 								if uData.cues then
+									if not state.cueSlotsByUniv[u] then state.cueSlotsByUniv[u] = {} end
 									for cSlot, cVal in pairs(uData.cues) do
 										state.cueSlotsByUniv[u][tonumber(cSlot) or cSlot] = normalizeSceneSlot(cVal)
 									end
 								end
 								if uData.chases then
+									if not state.chaseSlotsByUniv[u] then state.chaseSlotsByUniv[u] = {} end
 									for chSlot, chVal in pairs(uData.chases) do
 										state.chaseSlotsByUniv[u][tonumber(chSlot) or chSlot] = chVal
 									end
 								end
 								if uData.standbys then
+									if not state.standbySlotsByUniv[u] then state.standbySlotsByUniv[u] = {} end
 									for sSlot, sVal in pairs(uData.standbys) do
 										state.standbySlotsByUniv[u][tonumber(sSlot) or sSlot] = normalizeSceneSlot(sVal)
 									end
@@ -307,9 +314,8 @@ do
 	fn.ensureUniverse = ensureUniverse
 	ensureUniverse(1)
 	ensureUniverse(2)
-	
-	-- Load data awal jika ada
-	fn.loadProjectData()
+
+	pcall(function() fn.loadProjectData() end)
 
 	local function isDmxRemote(obj)
 		return obj:IsA("RemoteEvent") or obj:IsA("UnreliableRemoteEvent")
@@ -1557,7 +1563,7 @@ do
 
 		sBox.Text, nBox.Text, mOv.Visible = "", "", false
 		if fn.refreshMainSlotsUI then fn.refreshMainSlotsUI() end
-		fn.saveProjectData()
+		pcall(function() fn.saveProjectData() end)
 		fn.setLiveStatus("Saved " .. opt.code)
 		snapPage(0)
 	end)
@@ -1807,7 +1813,7 @@ do
 		fn.flushAllDmxQueue()
 		state.selectedIndices = {}; for _, it in ipairs(added) do state.selectedIndices[it.Index] = true end
 		state.activeBoxIndex = added[#added] and added[#added].Index or nil
-		fn.saveProjectData()
+		pcall(function() fn.saveProjectData() end)
 		fn.refreshGridAndLabels()
 	end)
 	univB.MouseButton1Click:Connect(function()
@@ -1850,14 +1856,14 @@ do
 	local function doBO()
 		fn.cancelCueTransition(); fn.stopDimmerChase(false, true, true); state.activeCueSlot = nil; state.paramRatios.Dimmer = 0
 		fn.brakeDimmerPakem(state.universe, state.patchedByUniv[state.universe] or {}, BRAKE_DURATION)
-		fn.setLiveStatus("BLACKOUT"); fn.syncParamAndFader(); fn.refreshMainSlotsUI()
+		fn.setLiveStatus("BLACKOUT"); fn.syncParamAndFager(); fn.refreshMainSlotsUI()
 	end
 	boPref.MouseButton1Click:Connect(doBO); boReel.MouseButton1Click:Connect(doBO)
 	mFull.MouseButton1Click:Connect(function()
 		state.paramRatios.Dimmer = 1
 		for _, item in ipairs(state.patchedByUniv[state.universe] or {}) do
 			fn.ensureShutterOpenIfNeeded(state.universe, item, MAX_VALUE, true)
-			if type(item.Profile.Dimmer) ==="number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true) end
+			if type(item.Profile.Dimmer) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true) end
 		end
 		fn.flushAllDmxQueue(); fn.setLiveStatus("ALL DIM 255"); fn.syncParamAndFader()
 	end)
@@ -1865,7 +1871,7 @@ do
 		fn.stopAllShapesInUniverse(state.universe, false, true); fn.stopDimmerChase(false, true, true)
 		state.patchedByUniv[state.universe], state.shapeSlotsByUniv[state.universe], state.selectedIndices, state.activeBoxIndex = {}, {}, {}, nil
 		buffer.fill(state.univBuffers[state.universe], 0, 0, MAX_CHANNELS)
-		fn.saveProjectData()
+		pcall(function() fn.saveProjectData() end)
 		fn.refreshGridAndLabels()
 	end)
 
