@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - 100% Safe Delta & PC Version
+-- DMX Controller UI (380x400) - Full Safe Autosave & Prism Rotate Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -7,17 +7,21 @@ local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
-local parentGui = player:WaitForChild("PlayerGui")
-
--- Safe File System Check for Delta / Mobile
-local canWriteFiles = false
-pcall(function()
-	if type(writefile) == "function" and type(readfile) == "function" and type(isfolder) == "function" and type(makefolder) == "function" then
-		canWriteFiles = true
+local parentGui: Instance = player:WaitForChild("PlayerGui")
+do
+	local gh = (gethui :: any)
+	if type(gh) == "function" then
+		local ok, res = pcall(gh)
+		if ok and typeof(res) == "Instance" then
+			parentGui = res
+		end
 	end
-end)
+end
 
-local SAVE_FILE_NAME = "DMXController_SaveData.json"
+local AUTOSAVE_FILE = "DMXController_380x400_autosave.json"
+local PROJECT_SLOT_PREFIX = "DMXController_380x400_proj_slot_"
+local PROJECT_SLOT_COUNT = 20
+local AUTOSAVE_DEBOUNCE = 0.35
 
 local MAX_CHANNELS = 512
 local MIN_VALUE = 0
@@ -38,15 +42,11 @@ local STANDBY_SLOT_COUNT = 4
 
 local PRISM_STD_FOCUS = 100
 local PRISM_STD_PRISM = 100
-local PRISM_STD_ROT = 0
+local PRISM_STD_ROT = 189 -- Nilai DMX Rotate Prisma (189)
 
 local PRISM_LIN_FOCUS = 125
 local PRISM_LIN_PRISM = 29
-local PRISM_LIN_ROT = 36
-
-local PRISM_ROT_FOCUS = 125
-local PRISM_ROT_PRISM = 29
-local PRISM_ROT_ROT = 89
+local PRISM_LIN_ROT = 189 -- Nilai DMX Rotate Prisma Linear (189)
 
 local SAVE_TARGET_OPTIONS = {
 	{ kind = "CUE", slot = 1, code = "C1", fallback = "Cue 1" },
@@ -71,7 +71,7 @@ local WallwasherProfile = {
 	Red = 2, Green = 3, Blue = 4, Effect = 5, Effect2 = 6, Speed = 7,
 }
 
-local DEVICE_PROFILES = {
+local DEVICE_PROFILES: { [string]: { [string]: any } } = {
 	["ClaraS14"] = {
 		Group = "MovingHead", Span = 16, Pan = 0, Tilt = 1, PanFine = 2, TiltFine = 3,
 		Shutter = 6, Dimmer = 7, Color = 8, Gobo = 9, Prism = 11, Focus = 12, PrismRot = 14,
@@ -83,13 +83,34 @@ local DEVICE_PROFILES = {
 	["Blinder"] = { Group = "Blinder", Span = 6, Dimmer = 0, Red = 1, Green = 2, Blue = 3, White = 4, Shutter = 5 },
 }
 
-local DEVICE_PARAM_ORDER = {
+local DEVICE_PARAM_ORDER: { [string]: { string } } = {
 	["ClaraS14"] = { "Dimmer", "Shutter", "Pan", "PanFine", "Tilt", "TiltFine", "Focus", "Color", "Gobo", "Prism", "PrismRot" },
 	["Wallwasher_24X3W"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "Effect", "Effect2", "Speed" },
 	["StrobeBar_192_Segment"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "Effect", "Effect2", "Speed" },
 	["STROBE_1000W"] = { "Dimmer", "Effect", "Speed", "Color" },
 	["Parled"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "White" },
 	["Blinder"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "White" },
+}
+
+local PARAM_META: { [string]: { label: string, kind: string } } = {
+	Dimmer = { label = "Dimmer", kind = "percent" },
+	Shutter = { label = "Shutter", kind = "dmx" },
+	Red = { label = "Warna R", kind = "dmx" },
+	Green = { label = "Warna G", kind = "dmx" },
+	Blue = { label = "Warna B", kind = "dmx" },
+	White = { label = "Warna W", kind = "dmx" },
+	Effect = { label = "Effect", kind = "dmx" },
+	Effect2 = { label = "Effect2", kind = "dmx" },
+	Speed = { label = "SpeedEffect", kind = "dmx" },
+	Pan = { label = "Pan", kind = "pan" },
+	PanFine = { label = "Pan Fine", kind = "dmx" },
+	Tilt = { label = "Tilt", kind = "tilt" },
+	TiltFine = { label = "Tilt Fine", kind = "dmx" },
+	Color = { label = "Color", kind = "dmx" },
+	Gobo = { label = "Gobo", kind = "dmx" },
+	Prism = { label = "Prism", kind = "dmx" },
+	PrismRot = { label = "Prisma Rot", kind = "dmx" },
+	Focus = { label = "Focus", kind = "dmx" },
 }
 
 local AVAILABLE_DEVICE_TYPES = {
@@ -102,9 +123,9 @@ local state = {
 	universe = 1,
 	addDeviceIdx = 1,
 	addCount = 1,
-	patchedByUniv = {},
-	selectedIndices = {},
-	activeBoxIndex = nil,
+	patchedByUniv = {} :: { [number]: { any } },
+	selectedIndices = {} :: { [number]: boolean },
+	activeBoxIndex = nil :: number?,
 	activeParam = "Dimmer",
 	paramRatios = {
 		Dimmer = 0, Shutter = 0, Red = 0, Green = 0, Blue = 0, White = 0,
@@ -112,14 +133,15 @@ local state = {
 		Pan = DEFAULT_BASE_PAN_RATIO, PanFine = 0,
 		Tilt = DEFAULT_BASE_TILT_RATIO, TiltFine = 0,
 		Color = 0, Gobo = 0, Prism = 0, PrismRot = 0, Focus = 0,
-	},
+	} :: { [string]: number },
 	prismMode = "NONE",
-	dimmerHome = {},
-	univBuffers = {},
-	lastSendTime = {},
-	lastSentVal = {},
-	txQueueOrder = {},
-	txQueueData = {},
+	prismRotateActive = false, -- Status rotate prisma
+	dimmerHome = {} :: { [string]: number },
+	univBuffers = {} :: { [number]: buffer },
+	lastSendTime = {} :: { [string]: number },
+	lastSentVal = {} :: { [string]: number },
+	txQueueOrder = {} :: { string },
+	txQueueData = {} :: { [string]: { ch: number, val: number } },
 	txCursor = 1,
 	chaseRunning = false,
 	chaseSession = 0,
@@ -128,14 +150,14 @@ local state = {
 	chasePeakDimmer = 255,
 	chasePulseMode = false,
 	chaseReverse = false,
-	chaseThread = nil,
+	chaseThread = nil :: thread?,
 	dimmerBrakeToken = 0,
 	shapeTypeIdx = 1,
 	shapeSize = 40,
 	shapeSpeed = 1.00,
 	shapeSpread = 360,
 	shapeReverse = false,
-	shapeSlotsByUniv = {},
+	shapeSlotsByUniv = {} :: { [number]: { [number]: any } },
 	shapeAccum = 0,
 	shapeFrame = 0,
 	cueTransition = {
@@ -146,22 +168,24 @@ local state = {
 	lastActionLabel = "Ready",
 	projectSlot = 1,
 	projectName = "Slot 1",
-	projectSlotMeta = {},
-	activeCueSlot = nil,
-	activeChaseSlot = nil,
-	activeStandbySlot = nil,
-	cueSlotsByUniv = {},
-	chaseSlotsByUniv = {},
-	standbySlotsByUniv = {},
-	winPosOffset = nil,
-	remote = nil,
+	projectSlotMeta = {} :: { [number]: string },
+	activeCueSlot = nil :: number?,
+	activeChaseSlot = nil :: number?,
+	activeStandbySlot = nil :: number?,
+	cueSlotsByUniv = {} :: { [number]: { [number]: any } },
+	chaseSlotsByUniv = {} :: { [number]: { [number]: any } },
+	standbySlotsByUniv = {} :: { [number]: { [number]: any } },
+	winPosOffset = nil :: { x: number, y: number }?,
+	autosaveDirty = false,
+	autosaveTimer = 0,
+	remote = nil :: any,
 	remoteSrc = "Mencari...",
-	ui = {},
+	ui = {} :: { [string]: any },
 }
 
-local fn = {}
+local fn = {} :: { [string]: (...any) -> any }
 
-local function resolveChaseModeIdx(rawIdx, fallbackIdx)
+local function resolveChaseModeIdx(rawIdx: any, fallbackIdx: number?): number
 	local fb = math.clamp(math.floor(fallbackIdx or 1), 1, #CHASE_MODES)
 	if type(rawIdx) ~= "number" then return fb end
 	local n = math.floor(rawIdx)
@@ -169,8 +193,8 @@ local function resolveChaseModeIdx(rawIdx, fallbackIdx)
 	return n
 end
 
-local function normalizeNumberKeyMap(raw)
-	local out = {}
+local function normalizeNumberKeyMap(raw: any): { [number]: any }
+	local out: { [number]: any } = {}
 	if type(raw) ~= "table" then return out end
 	for k, v in pairs(raw) do
 		local numKey = (type(k) == "number") and k or tonumber(k)
@@ -179,8 +203,18 @@ local function normalizeNumberKeyMap(raw)
 	return out
 end
 
-local function deserializeChannelValues(raw)
+local function serializeChannelValues(chMap: { [number]: number }): { { ch: number, val: number } }
 	local out = {}
+	for ch, val in pairs(chMap) do
+		if type(ch) == "number" and type(val) == "number" then
+			table.insert(out, { ch = math.floor(ch), val = math.floor(val) })
+		end
+	end
+	return out
+end
+
+local function deserializeChannelValues(raw: any): { [number]: number }
+	local out: { [number]: number } = {}
 	if type(raw) ~= "table" then return out end
 	for k, v in pairs(raw) do
 		if type(v) == "table" and type(v.ch) == "number" and type(v.val) == "number" then
@@ -194,9 +228,9 @@ local function deserializeChannelValues(raw)
 	return out
 end
 
-local function normalizeSceneSlot(rawSlot)
+local function normalizeSceneSlot(rawSlot: any): any
 	if type(rawSlot) ~= "table" then return nil end
-	local normShapes = {}
+	local normShapes: { [number]: any } = {}
 	if type(rawSlot.shapeSnapshots) == "table" then
 		for idxKey, shVal in pairs(rawSlot.shapeSnapshots) do
 			local idxNum = (type(idxKey) == "number") and idxKey or tonumber(idxKey)
@@ -221,89 +255,308 @@ local function normalizeSceneSlot(rawSlot)
 	}
 end
 
+-- Safe File I/O Wrapper
 do
-	fn.saveProjectData = function()
-		if not canWriteFiles then return end
-		pcall(function()
-			local pData = {
-				projectName = state.projectName,
-				projectSlot = state.projectSlot,
-				universes = {}
-			}
-			for univ = 1, 2 do
-				local cList = {}
-				for _, item in ipairs(state.patchedByUniv[univ] or {}) do
-					table.insert(cList, { Type = item.Type, Address = item.Address, EndAddress = item.EndAddress })
-				end
-				pData.universes[tostring(univ)] = {
-					patched = cList,
-					cues = state.cueSlotsByUniv[univ] or {},
-					chases = state.chaseSlotsByUniv[univ] or {},
-					standbys = state.standbySlotsByUniv[univ] or {},
-				}
-			end
-			if not isfolder("DMXController") then makefolder("DMXController") end
-			writefile("DMXController/" .. SAVE_FILE_NAME, HttpService:JSONEncode(pData))
+	local function canFileIo(): boolean
+		local ok = pcall(function()
+			return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
 		end)
+		return ok == true and type(writefile) == "function"
 	end
 
-	fn.loadProjectData = function()
-		if not canWriteFiles then return end
-		pcall(function()
-			local path = "DMXController/" .. SAVE_FILE_NAME
-			if isfile and isfile(path) then
-				local content = readfile(path)
-				local data = HttpService:JSONDecode(content)
-				if data then
-					state.projectName = data.projectName or "Slot 1"
-					state.projectSlot = data.projectSlot or 1
-					if data.universes then
-						for univStr, uData in pairs(data.universes) do
-							local u = tonumber(univStr)
-							if u then
-								if not state.patchedByUniv[u] then state.patchedByUniv[u] = {} end
-								if uData.patched then
-									state.patchedByUniv[u] = {}
-									for _, pInfo in ipairs(uData.patched) do
-										local prof = DEVICE_PROFILES[pInfo.Type] or { Group = "Generic", Span = 8, Dimmer = 0 }
-										table.insert(state.patchedByUniv[u], {
-											Index = #state.patchedByUniv[u] + 1,
-											Type = pInfo.Type,
-											Address = pInfo.Address,
-											EndAddress = pInfo.EndAddress,
-											Profile = prof
-										})
-									end
-								end
-								if uData.cues then
-									if not state.cueSlotsByUniv[u] then state.cueSlotsByUniv[u] = {} end
-									for cSlot, cVal in pairs(uData.cues) do
-										state.cueSlotsByUniv[u][tonumber(cSlot) or cSlot] = normalizeSceneSlot(cVal)
-									end
-								end
-								if uData.chases then
-									if not state.chaseSlotsByUniv[u] then state.chaseSlotsByUniv[u] = {} end
-									for chSlot, chVal in pairs(uData.chases) do
-										state.chaseSlotsByUniv[u][tonumber(chSlot) or chSlot] = chVal
-									end
-								end
-								if uData.standbys then
-									if not state.standbySlotsByUniv[u] then state.standbySlotsByUniv[u] = {} end
-									for sSlot, sVal in pairs(uData.standbys) do
-										state.standbySlotsByUniv[u][tonumber(sSlot) or sSlot] = normalizeSceneSlot(sVal)
-									end
-								end
-							end
-						end
+	local function getProjectSlotFilePath(slotIdx: number): string
+		local clamped = math.clamp(math.floor(slotIdx), 1, PROJECT_SLOT_COUNT)
+		return PROJECT_SLOT_PREFIX .. string.format("%02d", clamped) .. ".json"
+	end
+
+	local function cleanLabel(rawLabel: string?, slotIdx: number): string
+		local trimmed = string.gsub(rawLabel or "", "^%s*(.-)%s*$", "%1")
+		if #trimmed == 0 then return "Slot " .. tostring(slotIdx) end
+		return string.sub(trimmed, 1, 18)
+	end
+
+	local function serializeUnivMap(mapByUniv: { [number]: { [number]: any } }): { [string]: { [string]: any } }
+		local out: { [string]: { [string]: any } } = {}
+		for u, slots in pairs(mapByUniv) do
+			local uKey = tostring(u)
+			out[uKey] = {}
+			for sIdx, sData in pairs(slots) do out[uKey][tostring(sIdx)] = sData end
+		end
+		return out
+	end
+
+	local function serializeSlotMap(mapByUniv: { [number]: { [number]: any } })
+		local out = {}
+		for u, slots in pairs(mapByUniv) do
+			out[tostring(u)] = {}
+			for sIdx, sData in pairs(slots) do
+				local copy = {}
+				for k, v in pairs(sData) do copy[k] = v end
+				if type(copy.channelValues) == "table" then
+					copy.channelValues = serializeChannelValues(copy.channelValues)
+				end
+				out[tostring(u)][tostring(sIdx)] = copy
+			end
+		end
+		return out
+	end
+
+	local function deserializeUnivMap(rawMap: any): { [number]: { [number]: any } }
+		local out: { [number]: { [number]: any } } = {}
+		if type(rawMap) ~= "table" then return out end
+		for uKey, slots in pairs(rawMap) do
+			local u = tonumber(uKey)
+			if u and type(slots) == "table" then
+				out[u] = {}
+				for sKey, sData in pairs(slots) do
+					local sIdx = tonumber(sKey)
+					if sIdx and type(sData) == "table" then
+						out[u][sIdx] = normalizeSceneSlot(sData)
 					end
 				end
 			end
+		end
+		return out
+	end
+
+	local function buildSnapshotPayload(): { [string]: any }
+		local serializedPatch: { [string]: { any } } = {}
+		for u, list in pairs(state.patchedByUniv) do
+			local arr = {}
+			for _, item in ipairs(list) do
+				table.insert(arr, { Index = item.Index, Type = item.Type, Address = item.Address, EndAddress = item.EndAddress })
+			end
+			serializedPatch[tostring(u)] = arr
+		end
+
+		local selArr: { string } = {}
+		for idx, isSel in pairs(state.selectedIndices) do
+			if isSel then table.insert(selArr, tostring(idx)) end
+		end
+
+		return {
+			projectSlot = state.projectSlot,
+			projectName = state.projectName,
+			universe = state.universe,
+			addDeviceIdx = state.addDeviceIdx,
+			addCount = state.addCount,
+			activeParam = state.activeParam,
+			paramRatios = state.paramRatios,
+			prismMode = state.prismMode,
+			prismRotateActive = state.prismRotateActive,
+			chaseModeIdx = resolveChaseModeIdx(state.chaseModeIdx, 1),
+			chaseStepDelay = state.chaseStepDelay,
+			chasePeakDimmer = state.chasePeakDimmer,
+			chasePulseMode = state.chasePulseMode,
+			chaseReverse = state.chaseReverse,
+			shapeTypeIdx = state.shapeTypeIdx,
+			shapeSize = state.shapeSize,
+			shapeSpeed = state.shapeSpeed,
+			shapeSpread = state.shapeSpread,
+			shapeReverse = state.shapeReverse,
+			saveOptionIdx = state.saveOptionIdx,
+			patchedByUniv = serializedPatch,
+			selectedIndices = selArr,
+			cueSlotsByUniv = serializeSlotMap(state.cueSlotsByUniv),
+			chaseSlotsByUniv = serializeUnivMap(state.chaseSlotsByUniv),
+			standbySlotsByUniv = serializeSlotMap(state.standbySlotsByUniv),
+			winPosOffset = state.winPosOffset,
+		}
+	end
+
+	local function writePayloadToFile(filePath: string, payload: { [string]: any }): boolean
+		if not canFileIo() then return false end
+		local ok, encoded = pcall(function() return HttpService:JSONEncode(payload) end)
+		if not ok or type(encoded) ~= "string" then return false end
+		local okWrite = pcall(function() writefile(filePath, encoded) end)
+		return okWrite == true
+	end
+
+	local function readPayloadFromFile(filePath: string): (boolean, { [string]: any }?)
+		if not canFileIo() then return false, nil end
+		local okExists, exists = pcall(function() return isfile(filePath) end)
+		if not okExists or not exists then return false, nil end
+		local okRead, raw = pcall(function() return readfile(filePath) end)
+		if not okRead or type(raw) ~= "string" or #raw == 0 then return false, nil end
+		local okDecode, data = pcall(function() return HttpService:JSONDecode(raw) end)
+		if not okDecode or type(data) ~= "table" then return false, nil end
+		return true, data
+	end
+
+	fn.refreshProjectSlotCatalog = function()
+		state.projectSlotMeta = {}
+		for s = 1, PROJECT_SLOT_COUNT do
+			local ok, data = readPayloadFromFile(getProjectSlotFilePath(s))
+			if ok and data then
+				state.projectSlotMeta[s] = cleanLabel(data.projectName, s)
+			end
+		end
+	end
+
+	fn.getProjectSlotSummary = function(slotIdx: number): string
+		local clamped = math.clamp(math.floor(slotIdx), 1, PROJECT_SLOT_COUNT)
+		local name = state.projectSlotMeta[clamped]
+		if name then return string.format("P%02d • %s", clamped, name) end
+		return string.format("P%02d • EMPTY", clamped)
+	end
+
+	local function applyDecodedPayload(data: { [string]: any }, overrideSlot: number?, overrideName: string?)
+		if type(overrideSlot) == "number" then
+			state.projectSlot = math.clamp(math.floor(overrideSlot), 1, PROJECT_SLOT_COUNT)
+		elseif type(data.projectSlot) == "number" then
+			state.projectSlot = math.clamp(math.floor(data.projectSlot), 1, PROJECT_SLOT_COUNT)
+		end
+
+		if type(overrideName) == "string" and #string.gsub(overrideName, "%s+", "") > 0 then
+			state.projectName = cleanLabel(overrideName, state.projectSlot)
+		elseif type(data.projectName) == "string" and #string.gsub(data.projectName, "%s+", "") > 0 then
+			state.projectName = cleanLabel(data.projectName, state.projectSlot)
+		else
+			state.projectName = "Slot " .. tostring(state.projectSlot)
+		end
+
+		if type(data.universe) == "number" then state.universe = (data.universe == 2) and 2 or 1 end
+		if type(data.addDeviceIdx) == "number" then state.addDeviceIdx = math.clamp(data.addDeviceIdx, 1, #AVAILABLE_DEVICE_TYPES) end
+		if type(data.addCount) == "number" then state.addCount = math.clamp(data.addCount, 1, MAX_PATCH_COUNT) end
+		if type(data.activeParam) == "string" then state.activeParam = data.activeParam end
+		if type(data.paramRatios) == "table" then
+			for k, v in pairs(data.paramRatios) do
+				if type(k) == "string" and type(v) == "number" then state.paramRatios[k] = math.clamp(v, 0, 1) end
+			end
+		end
+		if data.prismMode == "PRISM" or data.prismMode == "LINEAR" then
+			state.prismMode = data.prismMode
+		else
+			state.prismMode = "NONE"
+		end
+		state.prismRotateActive = data.prismRotateActive == true
+
+		state.chaseModeIdx = resolveChaseModeIdx(data.chaseModeIdx, 1)
+		if type(data.chaseStepDelay) == "number" then state.chaseStepDelay = math.clamp(data.chaseStepDelay, 0.02, 1.0) end
+		if type(data.chasePeakDimmer) == "number" then state.chasePeakDimmer = math.clamp(data.chasePeakDimmer, 0, 255) end
+		if type(data.chasePulseMode) == "boolean" then state.chasePulseMode = data.chasePulseMode end
+		if type(data.chaseReverse) == "boolean" then state.chaseReverse = data.chaseReverse end
+
+		if type(data.shapeTypeIdx) == "number" then state.shapeTypeIdx = math.clamp(data.shapeTypeIdx, 1, #SHAPE_TYPES) end
+		if type(data.shapeSize) == "number" then state.shapeSize = math.clamp(data.shapeSize, 5, 255) end
+		if type(data.shapeSpeed) == "number" then state.shapeSpeed = math.clamp(data.shapeSpeed, 0.25, 4.0) end
+		if type(data.shapeSpread) == "number" then state.shapeSpread = math.clamp(data.shapeSpread, 0, SPREAD_MAX_DEG) end
+		if type(data.shapeReverse) == "boolean" then state.shapeReverse = data.shapeReverse end
+		if type(data.saveOptionIdx) == "number" then state.saveOptionIdx = math.clamp(data.saveOptionIdx, 1, #SAVE_TARGET_OPTIONS) end
+
+		if type(data.winPosOffset) == "table" and type(data.winPosOffset.x) == "number" and type(data.winPosOffset.y) == "number" then
+			state.winPosOffset = { x = data.winPosOffset.x, y = data.winPosOffset.y }
+		end
+
+		state.patchedByUniv = {}
+		fn.ensureUniverse(1)
+		fn.ensureUniverse(2)
+
+		if type(data.patchedByUniv) == "table" then
+			for uKey, arr in pairs(data.patchedByUniv) do
+				local u = tonumber(uKey)
+				if u and type(arr) == "table" then
+					fn.ensureUniverse(u)
+					local rebuilt = {}
+					for i, rawItem in ipairs(arr) do
+						if type(rawItem) == "table" and type(rawItem.Type) == "string" and type(rawItem.Address) == "number" then
+							local prof = fn.getProfile(rawItem.Type)
+							local sp = prof.Span or 8
+							local addr = math.clamp(math.floor(rawItem.Address), 1, MAX_CHANNELS)
+							local endAddr = type(rawItem.EndAddress) == "number" and rawItem.EndAddress or (addr + sp - 1)
+							local idxVal = (type(rawItem.Index) == "number") and math.floor(rawItem.Index) or i
+							rebuilt[idxVal] = { Index = idxVal, Type = rawItem.Type, Address = addr, EndAddress = endAddr, Profile = prof }
+						end
+					end
+					state.patchedByUniv[u] = rebuilt
+				end
+			end
+		end
+
+		state.selectedIndices = {}
+		if type(data.selectedIndices) == "table" then
+			for _, idxStr in ipairs(data.selectedIndices) do
+				local idxNum = tonumber(idxStr)
+				if idxNum then state.selectedIndices[idxNum] = true end
+			end
+		end
+
+		state.cueSlotsByUniv = deserializeUnivMap(data.cueSlotsByUniv)
+		state.chaseSlotsByUniv = deserializeUnivMap(data.chaseSlotsByUniv)
+		state.standbySlotsByUniv = deserializeUnivMap(data.standbySlotsByUniv)
+		fn.ensureUniverse(1)
+		fn.ensureUniverse(2)
+	end
+
+	fn.saveNowToDisk = function(): boolean
+		local ok, res = pcall(function() return writePayloadToFile(AUTOSAVE_FILE, buildSnapshotPayload()) end)
+		return ok and res == true
+	end
+
+	fn.markAutosaveDirty = function()
+		state.autosaveDirty = true
+		state.autosaveTimer = 0
+	end
+
+	fn.loadFromDisk = function(): boolean
+		local okLoad, success = pcall(function()
+			fn.refreshProjectSlotCatalog()
+			local ok, data = readPayloadFromFile(AUTOSAVE_FILE)
+			if not ok or not data then return false end
+			applyDecodedPayload(data, nil, nil)
+			return true
 		end)
+		return okLoad and success == true
+	end
+
+	fn.saveProjectSlot = function(slotIdx: number, rawLabel: string?): (boolean, string)
+		local s = math.clamp(math.floor(slotIdx), 1, PROJECT_SLOT_COUNT)
+		state.projectSlot = s
+		state.projectName = cleanLabel(rawLabel, s)
+		local payload = buildSnapshotPayload()
+		local okSlot = writePayloadToFile(getProjectSlotFilePath(s), payload)
+		writePayloadToFile(AUTOSAVE_FILE, payload)
+		if okSlot then
+			state.projectSlotMeta[s] = state.projectName
+			return true, string.format("Saved P%02d (%s)", s, state.projectName)
+		end
+		return false, "Gagal save slot (File I/O dibatasi executor)"
+	end
+
+	fn.loadProjectSlot = function(slotIdx: number): (boolean, string)
+		local s = math.clamp(math.floor(slotIdx), 1, PROJECT_SLOT_COUNT)
+		local ok, data = readPayloadFromFile(getProjectSlotFilePath(s))
+		if not ok or not data then
+			return false, string.format("Slot P%02d kosong", s)
+		end
+
+		if fn.stopAllShapesInUniverse then
+			fn.stopAllShapesInUniverse(1, false, true)
+			fn.stopAllShapesInUniverse(2, false, true)
+		end
+		if fn.stopDimmerChase then
+			fn.stopDimmerChase(false, true, true)
+		end
+
+		applyDecodedPayload(data, s, data.projectName)
+		state.projectSlotMeta[s] = state.projectName
+		writePayloadToFile(AUTOSAVE_FILE, buildSnapshotPayload())
+
+		for u, list in pairs(state.patchedByUniv) do
+			for _, item in ipairs(list) do
+				if fn.applyCurrentRatiosToItem then
+					fn.applyCurrentRatiosToItem(u, item, true)
+				end
+			end
+		end
+		if fn.flushAllDmxQueue then fn.flushAllDmxQueue() end
+		if fn.refreshGridAndLabels then fn.refreshGridAndLabels() end
+		return true, string.format("Loaded P%02d (%s)", s, state.projectName)
 	end
 end
 
 do
-	local function ensureUniverse(univ)
+	local function ensureUniverse(univ: number)
 		if not state.patchedByUniv[univ] then state.patchedByUniv[univ] = {} end
 		if not state.univBuffers[univ] then state.univBuffers[univ] = buffer.create(MAX_CHANNELS) end
 		if not state.shapeSlotsByUniv[univ] then state.shapeSlotsByUniv[univ] = {} end
@@ -315,13 +568,11 @@ do
 	ensureUniverse(1)
 	ensureUniverse(2)
 
-	pcall(function() fn.loadProjectData() end)
-
-	local function isDmxRemote(obj)
+	local function isDmxRemote(obj: Instance): boolean
 		return obj:IsA("RemoteEvent") or obj:IsA("UnreliableRemoteEvent")
 	end
 
-	local function getOwnCar()
+	local function getOwnCar(): Instance?
 		local vehicles = Workspace:FindFirstChild("Vehicles")
 		if not vehicles then return nil end
 		local lp = string.lower(player.Name)
@@ -333,7 +584,7 @@ do
 		return nil
 	end
 
-	local function findUdpDmxRemote()
+	local function findUdpDmxRemote(): (any, string)
 		local ok, res, src = pcall(function()
 			local car = getOwnCar()
 			if car then
@@ -364,7 +615,7 @@ do
 		end
 	end)
 
-	fn.getShortTag = function(devType)
+	fn.getShortTag = function(devType: string): string
 		local s = string.lower(devType)
 		if string.find(s, "clara", 1, true) then return "CL" end
 		if string.find(s, "wallwasher", 1, true) then return "WW" end
@@ -375,16 +626,16 @@ do
 		return string.upper(string.sub(devType, 1, 2))
 	end
 
-	fn.getProfile = function(devType)
+	fn.getProfile = function(devType: string): { [string]: any }
 		return DEVICE_PROFILES[devType] or { Group = "Generic", Span = 8, Dimmer = 0 }
 	end
 
-	fn.isBeamFixture = function(item)
+	fn.isBeamFixture = function(item: any): boolean
 		if not item or type(item.Profile) ~= "table" then return false end
 		return item.Profile.Group == "MovingHead"
 	end
 
-	fn.getParamListForDevice = function(devType)
+	fn.getParamListForDevice = function(devType: string): { string }
 		if DEVICE_PARAM_ORDER[devType] then return DEVICE_PARAM_ORDER[devType] end
 		local prof = fn.getProfile(devType)
 		local out = {}
@@ -395,7 +646,7 @@ do
 		return out
 	end
 
-	fn.getDimmerChannel = function(item)
+	fn.getDimmerChannel = function(item: any): number?
 		local off = item.Profile.Dimmer
 		if type(off) == "number" then
 			local ch = item.Address + off
@@ -404,7 +655,7 @@ do
 		return nil
 	end
 
-	fn.getFixtureCurrentRatio = function(univ, item, paramKey, fallbackRatio)
+	fn.getFixtureCurrentRatio = function(univ: number, item: any, paramKey: string, fallbackRatio: number): number
 		ensureUniverse(univ)
 		local off = item.Profile[paramKey]
 		if type(off) == "number" then
@@ -416,7 +667,7 @@ do
 end
 
 do
-	local function fireDmxPacket(channel, val)
+	local function fireDmxPacket(channel: number, val: number)
 		if not state.remote then state.remote, state.remoteSrc = fn.findUdpDmxRemote() end
 		if state.remote then
 			local buf = buffer.create(3)
@@ -426,12 +677,12 @@ do
 		end
 	end
 
-	local function enqueueDmxPacket(key, channel, val)
+	local function enqueueDmxPacket(key: string, channel: number, val: number)
 		if not state.txQueueData[key] then table.insert(state.txQueueOrder, key) end
 		state.txQueueData[key] = { ch = channel, val = val }
 	end
 
-	fn.flushDmxQueue = function(maxCount)
+	fn.flushDmxQueue = function(maxCount: number)
 		local sent = 0
 		while state.txCursor <= #state.txQueueOrder and sent < maxCount do
 			local key = state.txQueueOrder[state.txCursor]
@@ -454,13 +705,11 @@ do
 	fn.flushAllDmxQueue = function()
 		while #state.txQueueOrder >= state.txCursor do
 			fn.flushDmxQueue(24)
-			if #state.txQueueOrder >= state.txCursor then
-				RunService.Heartbeat:Wait()
-			end
+			if #state.txQueueOrder >= state.txCursor then RunService.Heartbeat:Wait() end
 		end
 	end
 
-	fn.sendChannelValue = function(univ, channel, rawVal, bypassThrottle)
+	fn.sendChannelValue = function(univ: number, channel: number, rawVal: number, bypassThrottle: boolean?)
 		local chNum = (type(channel) == "number") and channel or tonumber(channel)
 		local vNum = (type(rawVal) == "number") and rawVal or tonumber(rawVal)
 		if not chNum or not vNum then return end
@@ -481,9 +730,9 @@ do
 		fireDmxPacket(chNum, val)
 	end
 
-	fn.ensureShutterOpenIfNeeded = function(_univ, _item, _dimmerVal, _bypassThrottle) end
+	fn.ensureShutterOpenIfNeeded = function(_univ: number, _item: any, _dimmerVal: number, _bypassThrottle: boolean?) end
 
-	fn.applyCurrentRatiosToItem = function(univ, item, bypassThrottle)
+	fn.applyCurrentRatiosToItem = function(univ: number, item: any, bypassThrottle: boolean?)
 		for key, offset in pairs(item.Profile) do
 			if key ~= "Group" and key ~= "Span" and type(offset) == "number" then
 				local ch = item.Address + offset
@@ -495,7 +744,7 @@ do
 		end
 	end
 
-	fn.getTargetFixtures = function()
+	fn.getTargetFixtures = function(): ({ any }, boolean)
 		local list = state.patchedByUniv[state.universe] or {}
 		local targets = {}
 		local explicitSelected = false
@@ -508,7 +757,7 @@ do
 		return targets, explicitSelected
 	end
 
-	fn.summarizeTargetsAndDimmers = function(targets, explicitSelected)
+	fn.summarizeTargetsAndDimmers = function(targets: { any }, explicitSelected: boolean): string
 		local total = #targets
 		if total == 0 then return "Target: 0 device • Dim: -" end
 		local typeOrder, typeCounts, dimChList = {}, {}, {}
@@ -524,8 +773,9 @@ do
 	end
 end
 
+-- Chase Jobs Engine
 do
-	fn.setLiveStatus = function(msg)
+	fn.setLiveStatus = function(msg: string)
 		state.lastActionLabel = msg
 		if state.ui.mainStatusLabel then state.ui.mainStatusLabel.Text = msg end
 	end
@@ -535,13 +785,13 @@ do
 		state.cueTransition.skipChannels = {}
 	end
 	fn.cancelDimmerBrake = function() state.dimmerBrakeToken += 1 end
-	fn.bumpChaseSession = function() state.chaseSession += 1; return state.chaseSession end
+	fn.bumpChaseSession = function(): number state.chaseSession += 1; return state.chaseSession end
 
-	local chaseJobs = {}
+	local chaseJobs: { [number]: any } = {}
 	local nextChaseJobId = 0
-	local fixtureChaseOwner = {}
+	local fixtureChaseOwner: { [number]: number } = {}
 
-	fn.hasActiveChaseJobs = function()
+	fn.hasActiveChaseJobs = function(): boolean
 		for _, job in pairs(chaseJobs) do
 			if job and job.running then return true end
 		end
@@ -563,28 +813,25 @@ do
 		end
 	end
 
-	local function clearDimmerQueueForTargets(univ, targets)
-		local dropKeys = {}
+	local function clearDimmerQueueForTargets(univ: number, targets: { any })
+		local dropKeys: { [string]: boolean } = {}
 		for _, item in ipairs(targets) do
 			local dimCh = fn.getDimmerChannel(item)
 			if dimCh then dropKeys[tostring(univ) .. ":" .. tostring(dimCh)] = true end
 		end
 		if next(dropKeys) == nil then return end
 
-		local newOrder = {}
+		local newOrder: { string } = {}
 		for i = state.txCursor, #state.txQueueOrder do
 			local key = state.txQueueOrder[i]
-			if dropKeys[key] then
-				state.txQueueData[key] = nil
-			elseif state.txQueueData[key] then
-				table.insert(newOrder, key)
-			end
+			if dropKeys[key] then state.txQueueData[key] = nil
+			elseif state.txQueueData[key] then table.insert(newOrder, key) end
 		end
 		state.txQueueOrder = newOrder
 		state.txCursor = 1
 	end
 
-	fn.brakeDimmerPakem = function(univ, targets, duration, toHome)
+	fn.brakeDimmerPakem = function(univ: number, targets: { any }, duration: number?, toHome: boolean?)
 		fn.cancelDimmerBrake()
 		state.dimmerBrakeToken += 1
 		local myToken = state.dimmerBrakeToken
@@ -633,7 +880,7 @@ do
 		end)
 	end
 
-	local function brakeDetachedFixture(univ, item)
+	local function brakeDetachedFixture(univ: number, item: any)
 		if not item then return end
 		local dimCh = fn.getDimmerChannel(item)
 		if not dimCh then return end
@@ -644,7 +891,7 @@ do
 		fn.sendChannelValue(univ, dimCh, 0, true)
 	end
 
-	local function detachFixtureFromOldJob(fixtureIdx, brakeDetached)
+	local function detachFixtureFromOldJob(fixtureIdx: number, brakeDetached: boolean?)
 		local oldJobId = fixtureChaseOwner[fixtureIdx]
 		if not oldJobId then return end
 		local oldJob = chaseJobs[oldJobId]
@@ -670,13 +917,13 @@ do
 		end
 	end
 
-	local function mapReverse(n, idx, rev)
+	local function mapReverse(n: number, idx: number, rev: boolean?): number
 		if rev and n > 0 then return n - idx + 1 end
 		return idx
 	end
 
-	local function getStepDimmerMap(n, step, mode, peak, reverse)
-		local dimMap = {}
+	local function getStepDimmerMap(n: number, step: number, mode: string, peak: number, reverse: boolean?): ({ [number]: number }, string)
+		local dimMap: { [number]: number } = {}
 		if n <= 0 then return dimMap, "Kosong" end
 		if mode == "Blink" then
 			for i = 1, n do dimMap[i] = peak end
@@ -719,14 +966,14 @@ do
 		return dimMap, (reverse and "REV#" or "FWD#") .. tostring(idx)
 	end
 
-	fn.startDimmerChase = function(forcePulse)
+	fn.startDimmerChase = function(forcePulse: boolean?)
 		fn.cancelDimmerBrake()
 		fn.bumpChaseSession()
 		if forcePulse ~= nil then state.chasePulseMode = forcePulse end
 		state.chaseModeIdx = resolveChaseModeIdx(state.chaseModeIdx, 1)
 
 		local univ = state.universe
-		local targets = fn.getTargetFixtures()
+		local targets, explicitSel = fn.getTargetFixtures()
 		local dimmerTargets = {}
 		for _, item in ipairs(targets) do
 			local dimCh = fn.getDimmerChannel(item)
@@ -786,7 +1033,7 @@ do
 					end
 					step += 1
 					if state.ui.chaseStatusLabel then
-						state.ui.chaseStatusLabel.Text = string.format("%s %s (n=%d) • %.2fs", mode, labelHit, n, job.stepDelay)
+						state.ui.chaseStatusLabel.Text = string.format("%s %s (%s/%d) • %.2fs", mode, labelHit, explicitSel and "Sel" or "All", n, job.stepDelay)
 					end
 				else
 					break
@@ -805,7 +1052,7 @@ do
 		end)
 	end
 
-	fn.stopDimmerChase = function(zeroTargets, immediateCut, stopAllJobs)
+	fn.stopDimmerChase = function(zeroTargets: boolean?, immediateCut: boolean?, stopAllJobs: boolean?)
 		fn.bumpChaseSession()
 		local targets, explicitSel = fn.getTargetFixtures()
 		local stoppedItems, seenIdx = {}, {}
@@ -864,14 +1111,16 @@ do
 		end
 
 		if state.ui.chaseStatusLabel then
+			local tList, eSel = fn.getTargetFixtures()
 			local modeLabel = CHASE_MODES[resolveChaseModeIdx(state.chaseModeIdx, 1)] or "Chase"
-			state.ui.chaseStatusLabel.Text = modeLabel .. " OFF"
+			state.ui.chaseStatusLabel.Text = modeLabel .. " OFF • " .. fn.summarizeTargetsAndDimmers(tList, eSel)
 		end
 	end
 end
 
+-- Shape Engine
 do
-	local function evalShape(shapeName, theta, sizeVal)
+	local function evalShape(shapeName: string, theta: number, sizeVal: number): (number, number)
 		local amp = (sizeVal * 0.5) / MAX_VALUE
 		if shapeName == "Circle" then return math.cos(theta) * amp, math.sin(theta) * amp end
 		if shapeName == "Figure8" then return math.sin(theta) * amp, math.sin(theta * 2) * (amp * 0.75) end
@@ -879,7 +1128,7 @@ do
 		return math.sin(theta) * amp, 0
 	end
 
-	local function write16(univ, item, cKey, fKey, ratio, bypass, skipFine)
+	local function write16(univ: number, item: any, cKey: string, fKey: string, ratio: number, bypass: boolean?, skipFine: boolean?)
 		local scaled = math.clamp(ratio, 0, 1) * MAX_VALUE
 		local coarse = math.clamp(math.floor(scaled), MIN_VALUE, MAX_VALUE)
 		if type(item.Profile[cKey]) == "number" then
@@ -892,14 +1141,14 @@ do
 		end
 	end
 
-	fn.restoreShapeBase = function(univ, item, slot, bypass)
+	fn.restoreShapeBase = function(univ: number, item: any, slot: any, bypass: boolean?)
 		local bPan = math.clamp((slot and slot.basePan) or DEFAULT_BASE_PAN_RATIO, 0, 1)
 		local bTilt = math.clamp((slot and slot.baseTilt) or DEFAULT_BASE_TILT_RATIO, 0, 1)
 		if type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number" then write16(univ, item, "Pan", "PanFine", bPan, bypass, false) end
 		if type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number" then write16(univ, item, "Tilt", "TiltFine", bTilt, bypass, false) end
 	end
 
-	local function getSpreadOffsetRad(univ, item, slot)
+	local function getSpreadOffsetRad(univ: number, item: any, slot: any): number
 		local slots = state.shapeSlotsByUniv[univ] or {}
 		local activeOrder = {}
 		for _, fItem in ipairs(state.patchedByUniv[univ] or {}) do
@@ -923,7 +1172,7 @@ do
 		return posIdx * stepRad * dir
 	end
 
-	fn.writeSlotFrame = function(univ, item, slot, scale, bypass, skipFine)
+	fn.writeSlotFrame = function(univ: number, item: any, slot: any, scale: number, bypass: boolean?, skipFine: boolean?)
 		local hasPan = type(item.Profile.Pan) == "number" or type(item.Profile.PanFine) == "number"
 		local hasTilt = type(item.Profile.Tilt) == "number" or type(item.Profile.TiltFine) == "number"
 		if not (hasPan or hasTilt) then return end
@@ -966,7 +1215,7 @@ do
 		fn.refreshSpreadUI()
 	end
 
-	fn.stopAllShapesInUniverse = function(univ, restoreOnStop, immediateCut)
+	fn.stopAllShapesInUniverse = function(univ: number, restoreOnStop: boolean?, immediateCut: boolean?)
 		fn.ensureUniverse(univ)
 		local slots = state.shapeSlotsByUniv[univ]
 		local wantRestore = (restoreOnStop ~= false)
@@ -984,7 +1233,7 @@ do
 		fn.refreshShapeUI()
 	end
 
-	fn.applyOrToggleTargetsShape = function(forceTurnOff, restoreOnStop)
+	fn.applyOrToggleTargetsShape = function(forceTurnOff: boolean?, restoreOnStop: boolean?)
 		local univ = state.universe
 		fn.ensureUniverse(univ)
 		local slots = state.shapeSlotsByUniv[univ]
@@ -1031,7 +1280,7 @@ do
 end
 
 do
-	local function buildShapeSlotsFromSnapshot(univ, snap)
+	local function buildShapeSlotsFromSnapshot(univ: number, snap: any): { [number]: any }
 		local rebuilt = {}
 		local normMap = normalizeNumberKeyMap(snap and snap.shapeSnapshots)
 		for numIdx, sSnap in pairs(normMap) do
@@ -1049,7 +1298,7 @@ do
 		return rebuilt
 	end
 
-	local function collectPanTiltSkipChannels(univ, shapeMap)
+	local function collectPanTiltSkipChannels(univ: number, shapeMap: { [number]: any }): { [number]: boolean }
 		local skip = {}
 		local list = state.patchedByUniv[univ] or {}
 		for idx, slot in pairs(shapeMap) do
@@ -1064,7 +1313,7 @@ do
 		return skip
 	end
 
-	local function finalizeCue(univ, snap)
+	local function finalizeCue(univ: number, snap: any)
 		fn.ensureUniverse(univ)
 		fn.stopDimmerChase(false, true, true)
 		local rebuiltShapes = buildShapeSlotsFromSnapshot(univ, snap)
@@ -1108,7 +1357,7 @@ do
 		end)
 	end
 
-	local function stepCue(dt)
+	local function stepCue(dt: number)
 		local tr = state.cueTransition
 		if not tr or not tr.active then return end
 		tr.elapsed += dt
@@ -1128,9 +1377,18 @@ do
 		end
 	end
 
-	RunService.Heartbeat:Connect(function(dt)
+	RunService.Heartbeat:Connect(function(dt: number)
 		fn.flushDmxQueue(MAX_PACKETS_PER_FRAME)
 		stepCue(dt)
+
+		if state.autosaveDirty then
+			state.autosaveTimer += dt
+			if state.autosaveTimer >= AUTOSAVE_DEBOUNCE then
+				state.autosaveDirty = false
+				state.autosaveTimer = 0
+				fn.saveNowToDisk()
+			end
+		end
 
 		state.shapeAccum += dt
 		if state.shapeAccum < 0.033 then return end
@@ -1177,10 +1435,10 @@ do
 		end
 	end)
 
-	fn.applySceneSnapshot = function(univ, snap, durSec)
+	fn.applySceneSnapshot = function(univ: number, snap: any, durSec: number?)
 		fn.ensureUniverse(univ)
 		local cleanSnap = normalizeSceneSlot(snap)
-		if not cleanSnap then fn.setLiveStatus("Snapshot kosong"); return end
+		if not cleanSnap then return end
 
 		local dur = (type(durSec) == "number") and durSec or CUE_TRANSITION_DURATION
 		if dur <= 0 then
@@ -1229,7 +1487,36 @@ do
 		}
 		if fn.refreshShapeUI then fn.refreshShapeUI() end
 	end
+
+	fn.stopActiveCue = function(univ: number, snap: any)
+		fn.ensureUniverse(univ)
+		fn.cancelCueTransition()
+		fn.stopDimmerChase(false, true, true)
+		fn.stopAllShapesInUniverse(univ, true, false)
+		local list = state.patchedByUniv[univ] or {}
+		if #list > 0 then fn.brakeDimmerPakem(univ, list, BRAKE_DURATION) end
+		state.paramRatios.Dimmer, state.paramRatios.Shutter = 0, 0
+		state.paramRatios.Pan, state.paramRatios.Tilt = DEFAULT_BASE_PAN_RATIO, DEFAULT_BASE_TILT_RATIO
+		local dPan = math.clamp(math.floor(DEFAULT_BASE_PAN_RATIO * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
+		local dTilt = math.clamp(math.floor(DEFAULT_BASE_TILT_RATIO * MAX_VALUE + 0.5), MIN_VALUE, MAX_VALUE)
+		for _, item in ipairs(list) do
+			if type(item.Profile.Shutter) == "number" then fn.sendChannelValue(univ, item.Address + item.Profile.Shutter, 0, true) end
+			if type(item.Profile.Pan) == "number" then fn.sendChannelValue(univ, item.Address + item.Profile.Pan, dPan, true) end
+			if type(item.Profile.Tilt) == "number" then fn.sendChannelValue(univ, item.Address + item.Profile.Tilt, dTilt, true) end
+		end
+		local chMap = normalizeNumberKeyMap(snap and snap.channelValues)
+		for ch, val in pairs(chMap) do
+			if type(ch) == "number" and ch >= 1 and ch <= MAX_CHANNELS and val ~= 0 then
+				fn.sendChannelValue(univ, ch, 0, true)
+			end
+		end
+		fn.flushAllDmxQueue()
+		state.activeCueSlot = nil
+		if fn.syncParamAndFader then fn.syncParamAndFader() end
+	end
 end
+
+local loadedAutosave = fn.loadFromDisk()
 
 -- Build UI + Controllers
 do
@@ -1244,7 +1531,11 @@ do
 
 	local mf = Instance.new("Frame")
 	mf.Size = UDim2.fromOffset(WIN_W, WIN_H)
-	mf.Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2)
+	if state.winPosOffset then
+		mf.Position = UDim2.new(0.5, state.winPosOffset.x, 0.5, state.winPosOffset.y)
+	else
+		mf.Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2)
+	end
 	mf.BackgroundColor3 = Color3.fromRGB(16, 19, 26); mf.BorderSizePixel = 0; mf.Active = true; mf.ZIndex = 1; mf.Parent = sg
 	Instance.new("UICorner", mf).CornerRadius = UDim.new(0, 10)
 	local mStroke = Instance.new("UIStroke", mf); mStroke.Color = Color3.fromRGB(45, 55, 75); mStroke.Thickness = 1
@@ -1266,7 +1557,7 @@ do
 	aBadge.TextXAlignment = Enum.TextXAlignment.Right; aBadge.Parent = hdr
 	state.ui.addrBadge = aBadge
 
-	local function mBtn(p, sz, ps, bg, tx, fg, fsz, zi)
+	local function mBtn(p: Instance, sz: UDim2, ps: UDim2, bg: Color3, tx: string, fg: Color3, fsz: number, zi: number?): TextButton
 		local b = Instance.new("TextButton")
 		b.Size, b.Position, b.BackgroundColor3, b.Text, b.TextColor3 = sz, ps, bg, tx, fg
 		b.Font, b.TextSize, b.BorderSizePixel, b.Active, b.ZIndex = Enum.Font.GothamBold, fsz, 0, true, zi or 7
@@ -1274,7 +1565,7 @@ do
 		return b
 	end
 
-	local function mInfo(p, sz, ps, tx, fg, fsz)
+	local function mInfo(p: Instance, sz: UDim2, ps: UDim2, tx: string, fg: Color3, fsz: number): TextLabel
 		local l = Instance.new("TextLabel")
 		l.Size, l.Position, l.BackgroundColor3, l.Text, l.TextColor3 = sz, ps, Color3.fromRGB(24, 29, 39), tx, fg
 		l.Font, l.TextSize, l.BorderSizePixel, l.Active, l.ZIndex = Enum.Font.GothamBold, fsz, 0, false, 6
@@ -1307,7 +1598,7 @@ do
 	pReel.Size = UDim2.fromScale(1, 1); pReel.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pReel.BorderSizePixel = 0
 	pReel.ScrollBarThickness = 4; pReel.ScrollingEnabled = true; pReel.Active = true; pReel.Visible = false; pReel.ZIndex = 5; pReel.CanvasSize = UDim2.fromOffset(0, 398); pReel.Parent = vp
 
-	local function snapPage(idx)
+	local function snapPage(idx: number)
 		pMain.Visible = (idx == 0); pPref.Visible = (idx == 1); pReel.Visible = (idx == 2)
 		tabMain.BackgroundColor3 = (idx == 0) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
 		tabPref.BackgroundColor3 = (idx == 1) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
@@ -1325,12 +1616,13 @@ do
 		minB.Text = mini and "+" or "-"
 	end)
 	clsB.MouseButton1Click:Connect(function()
+		fn.saveNowToDisk()
 		fn.cancelCueTransition(); fn.cancelDimmerBrake(); fn.stopAllShapesInUniverse(1, false, true); fn.stopDimmerChase(false, true, true)
 		sg:Destroy()
 	end)
 
 	-- Main Tab
-	local stLbl = mInfo(pMain, UDim2.new(1, -2, 0, 21), UDim2.fromOffset(0, 0), "MAIN • Ready", Color3.fromRGB(160, 220, 255), 10)
+	local stLbl = mInfo(pMain, UDim2.new(1, -2, 0, 21), UDim2.fromOffset(0, 0), loadedAutosave and "Autosave loaded • Ready" or "MAIN • Ready", Color3.fromRGB(160, 220, 255), 10)
 	stLbl.TextXAlignment = Enum.TextXAlignment.Left; stLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	local sPad = Instance.new("UIPadding", stLbl); sPad.PaddingLeft = UDim.new(0, 8); sPad.PaddingRight = UDim.new(0, 8)
 	state.ui.mainStatusLabel = stLbl
@@ -1342,9 +1634,15 @@ do
 			fn.ensureUniverse(state.universe)
 			local ex = state.cueSlotsByUniv[state.universe][i]
 			if not ex then fn.setLiveStatus("C" .. i .. " kosong"); return end
-			fn.applySceneSnapshot(state.universe, ex, CUE_TRANSITION_DURATION)
-			state.activeCueSlot = i
-			fn.setLiveStatus("Pindah ke C" .. i)
+			if state.activeCueSlot == i then
+				fn.stopActiveCue(state.universe, ex)
+				fn.setLiveStatus("Cue C" .. i .. " REM PAKEM")
+			else
+				fn.applySceneSnapshot(state.universe, ex, CUE_TRANSITION_DURATION)
+				state.activeCueSlot = i
+				fn.setLiveStatus("Pindah ke C" .. i)
+			end
+			fn.refreshMainSlotsUI()
 		end)
 		cueBtns[i] = b
 	end
@@ -1370,6 +1668,8 @@ do
 			elseif mn == "ALT" then
 				state.chaseModeIdx = 6; state.chasePulseMode = false; fn.startDimmerChase(false)
 			end
+			fn.markAutosaveDirty()
+			fn.refreshMainSlotsUI()
 		end)
 	end
 
@@ -1385,6 +1685,8 @@ do
 			state.chasePulseMode = ex.pulseMode == true
 			fn.startDimmerChase(state.chasePulseMode)
 			state.activeChaseSlot = i
+			fn.markAutosaveDirty()
+			fn.refreshMainSlotsUI()
 		end)
 		chsBtns[i] = b
 	end
@@ -1398,11 +1700,12 @@ do
 			fn.applySceneSnapshot(state.universe, ex, 0)
 			state.activeStandbySlot = i
 			fn.setLiveStatus("Aktif SBY " .. i)
+			fn.refreshMainSlotsUI()
 		end)
 		sbyBtns[i] = b
 	end
 
-	local function holdBeam(on)
+	local function holdBeam(on: boolean)
 		fn.cancelCueTransition(); fn.cancelDimmerBrake(); fn.stopDimmerChase(false, true, true)
 		state.paramRatios.Dimmer = on and 1 or 0
 		for _, item in ipairs(state.patchedByUniv[state.universe] or {}) do
@@ -1411,6 +1714,7 @@ do
 			if not on and type(item.Profile.Shutter) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.Shutter, 0, true) end
 		end
 		fn.flushAllDmxQueue()
+		fn.markAutosaveDirty()
 		fn.setLiveStatus(on and "Standby HOLD+" or "Standby HOLD")
 	end
 
@@ -1426,15 +1730,13 @@ do
 	end)
 
 	-- Prism / Lineer / Rotate Buttons
-	local function applyBeamPrismPreset(nextMode)
+	local function applyBeamPrismPreset(nextMode: string)
 		local targetMode = (state.prismMode == nextMode) and "NONE" or nextMode
 		local fVal, pVal, rVal = 0, 0, 0
 		if targetMode == "PRISM" then
-			fVal, pVal, rVal = PRISM_STD_FOCUS, PRISM_STD_PRISM, PRISM_STD_ROT
+			fVal, pVal, rVal = PRISM_STD_FOCUS, PRISM_STD_PRISM, state.prismRotateActive and PRISM_STD_ROT or 0
 		elseif targetMode == "LINEAR" then
-			fVal, pVal, rVal = PRISM_LIN_FOCUS, PRISM_LIN_PRISM, PRISM_LIN_ROT
-		elseif targetMode == "ROTATE" then
-			fVal, pVal, rVal = PRISM_ROT_FOCUS, PRISM_ROT_PRISM, PRISM_ROT_ROT
+			fVal, pVal, rVal = PRISM_LIN_FOCUS, PRISM_LIN_PRISM, state.prismRotateActive and PRISM_LIN_ROT or 0
 		end
 
 		local beamCount = 0
@@ -1454,17 +1756,42 @@ do
 		state.paramRatios.Prism = pVal / MAX_VALUE
 		state.paramRatios.PrismRot = rVal / MAX_VALUE
 		fn.flushAllDmxQueue()
+		fn.markAutosaveDirty()
 		if fn.syncParamAndFader then fn.syncParamAndFader() end
+		fn.refreshMainSlotsUI()
 		fn.setLiveStatus("Beam Prism Mode: " .. targetMode)
 	end
 
-	local prismStdBtn = mBtn(pMain, UDim2.fromOffset(120, 28), UDim2.fromOffset(0, 273), Color3.fromRGB(36, 48, 72), "PRISMA", Color3.fromRGB(185, 220, 255), 9)
-	local prismLinBtn = mBtn(pMain, UDim2.fromOffset(120, 28), UDim2.fromOffset(122, 273), Color3.fromRGB(36, 48, 72), "LIN", Color3.fromRGB(185, 220, 255), 9)
-	local prismRotBtn = mBtn(pMain, UDim2.fromOffset(120, 28), UDim2.fromOffset(244, 273), Color3.fromRGB(36, 48, 72), "ROTATE", Color3.fromRGB(185, 220, 255), 9)
+	local function togglePrismRotate()
+		state.prismRotateActive = not state.prismRotateActive
+		local rVal = state.prismRotateActive and PRISM_STD_ROT or 0
+		local beamCount = 0
+		for _, item in ipairs(fn.getTargetFixtures()) do
+			if fn.isBeamFixture(item) then
+				beamCount += 1
+				if type(item.Profile.PrismRot) == "number" then
+					fn.sendChannelValue(state.universe, item.Address + item.Profile.PrismRot, rVal, true)
+				end
+			end
+		end
+		state.paramRatios.PrismRot = rVal / MAX_VALUE
+		fn.flushAllDmxQueue()
+		fn.markAutosaveDirty()
+		if fn.syncParamAndFader then fn.syncParamAndFader() end
+		fn.refreshMainSlotsUI()
+		fn.setLiveStatus("Prism Rotate: " .. (state.prismRotateActive and "ON (189)" : "OFF (0)"))
+	end
+
+	local prismStdBtn = mBtn(pMain, UDim2.fromOffset(122, 28), UDim2.fromOffset(0, 273), Color3.fromRGB(36, 48, 72), "PRISMA", Color3.fromRGB(185, 220, 255), 9)
+	local prismLinBtn = mBtn(pMain, UDim2.fromOffset(122, 28), UDim2.fromOffset(125, 273), Color3.fromRGB(36, 48, 72), "LIN", Color3.fromRGB(185, 220, 255), 9)
+	local prismRotBtn = mBtn(pMain, UDim2.fromOffset(125, 28), UDim2.fromOffset(250, 273), Color3.fromRGB(48, 72, 54), "ROTATE ON", Color3.fromRGB(185, 255, 210), 9)
+	state.ui.prismStdBtn = prismStdBtn
+	state.ui.prismLinBtn = prismLinBtn
+	state.ui.prismRotBtn = prismRotBtn
 
 	prismStdBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("PRISM") end)
 	prismLinBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("LINEAR") end)
-	prismRotBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("ROTATE") end)
+	prismRotBtn.MouseButton1Click:Connect(togglePrismRotate)
 
 	-- Preferensi Tab
 	local devPrev = mBtn(pPref, UDim2.fromOffset(24, 24), UDim2.fromOffset(0, 0), Color3.fromRGB(32, 38, 50), "<", Color3.fromRGB(220, 230, 245), 12)
@@ -1520,6 +1847,15 @@ do
 	local sBox = Instance.new("TextBox"); sBox.Size = UDim2.fromOffset(278, 30); sBox.Position = UDim2.fromOffset(76, 232); sBox.BackgroundColor3 = Color3.fromRGB(24, 29, 39); sBox.PlaceholderText = "Nama Cue / Strobo / Standby..."; sBox.TextColor3 = Color3.fromRGB(240, 246, 255); sBox.Font = Enum.Font.GothamMedium; sBox.TextSize = 10; sBox.ZIndex = 7; sBox.Parent = pPref
 	Instance.new("UICorner", sBox).CornerRadius = UDim.new(0, 5)
 
+	local function getSelectedItemsForSave(u: number): { any }
+		local out = {}
+		local list = state.patchedByUniv[u] or {}
+		for idx, isSel in pairs(state.selectedIndices) do
+			if isSel and list[idx] then table.insert(out, list[idx]) end
+		end
+		return out
+	end
+
 	sOpen.MouseButton1Click:Connect(function()
 		kBtn.Text = (SAVE_TARGET_OPTIONS[state.saveOptionIdx].code) .. "  ▾"
 		nBox.Text = sBox.Text
@@ -1529,6 +1865,7 @@ do
 	kBtn.MouseButton1Click:Connect(function()
 		state.saveOptionIdx = (state.saveOptionIdx % #SAVE_TARGET_OPTIONS) + 1
 		kBtn.Text = (SAVE_TARGET_OPTIONS[state.saveOptionIdx].code) .. "  ▾"
+		fn.markAutosaveDirty()
 	end)
 	cSav.MouseButton1Click:Connect(function()
 		local opt = SAVE_TARGET_OPTIONS[state.saveOptionIdx]
@@ -1537,33 +1874,58 @@ do
 		local u = state.universe
 		fn.ensureUniverse(u)
 
-		local selItems = {}
-		local list = state.patchedByUniv[u] or {}
-		for idx, isSel in pairs(state.selectedIndices) do
-			if isSel and list[idx] then table.insert(selItems, list[idx]) end
+		local selItems = getSelectedItemsForSave(u)
+		if #selItems == 0 then
+			fn.setLiveStatus("Pilih fixture dulu")
+			mOv.Visible = false
+			return
 		end
-		if #selItems == 0 then fn.setLiveStatus("Pilih fixture dulu"); mOv.Visible = false; return end
+		local selSet = {}
+		for _, it in ipairs(selItems) do selSet[it.Index] = true end
 
-		local chVals = {}
-		for _, it in ipairs(selItems) do
-			for k, off in pairs(it.Profile) do
-				if k ~= "Group" and k ~= "Span" and type(off) == "number" then
-					chVals[it.Address + off] = buffer.readu8(state.univBuffers[u], it.Address + off - 1)
-				end
+		local shSnaps = {}
+		for idx, sSlot in pairs(state.shapeSlotsByUniv[u] or {}) do
+			if sSlot and sSlot.running and selSet[idx] then
+				shSnaps[idx] = {
+					running = true, shapeName = sSlot.shapeName, reverse = sSlot.reverse == true,
+					size = sSlot.size, speed = sSlot.speed, spread = sSlot.spread,
+					phase = sSlot.phase or 0, basePan = sSlot.basePan, baseTilt = sSlot.baseTilt,
+				}
 			end
 		end
 
+		local safeModeIdx = resolveChaseModeIdx(state.chaseModeIdx, 1)
+
 		if opt.kind == "CUE" then
-			state.cueSlotsByUniv[u][opt.slot] = { name = lbl, channelValues = chVals, shapeSnapshots = {} }
+			local chVals = {}
+			for _, it in ipairs(selItems) do
+				for k, off in pairs(it.Profile) do
+					if k ~= "Group" and k ~= "Span" and type(off) == "number" then
+						chVals[it.Address + off] = buffer.readu8(state.univBuffers[u], it.Address + off - 1)
+					end
+				end
+			end
+			state.cueSlotsByUniv[u][opt.slot] = { name = lbl, channelValues = chVals, shapeSnapshots = shSnaps, chaseRunning = fn.hasActiveChaseJobs(), chaseModeIdx = safeModeIdx, chaseStepDelay = state.chaseStepDelay, chasePeakDimmer = state.chasePeakDimmer }
+			state.activeCueSlot = opt.slot
 		elseif opt.kind == "CHASE" then
-			state.chaseSlotsByUniv[u][opt.slot] = { name = lbl, modeIdx = 1, stepDelay = 0.12, peakDimmer = 255 }
+			state.chaseSlotsByUniv[u][opt.slot] = { name = lbl, modeIdx = safeModeIdx, stepDelay = state.chaseStepDelay, peakDimmer = state.chasePeakDimmer, pulseMode = state.chasePulseMode }
+			state.activeChaseSlot = opt.slot
 		elseif opt.kind == "STANDBY" then
-			state.standbySlotsByUniv[u][opt.slot] = { name = lbl, channelValues = chVals, shapeSnapshots = {} }
+			local chVals = {}
+			for _, it in ipairs(selItems) do
+				for k, off in pairs(it.Profile) do
+					if k ~= "Group" and k ~= "Span" and type(off) == "number" then
+						chVals[it.Address + off] = buffer.readu8(state.univBuffers[u], it.Address + off - 1)
+					end
+				end
+			end
+			state.standbySlotsByUniv[u][opt.slot] = { name = lbl, channelValues = chVals, shapeSnapshots = shSnaps, chaseRunning = false, chaseModeIdx = safeModeIdx, chaseStepDelay = state.chaseStepDelay, chasePeakDimmer = state.chasePeakDimmer }
+			state.activeStandbySlot = opt.slot
 		end
 
 		sBox.Text, nBox.Text, mOv.Visible = "", "", false
-		if fn.refreshMainSlotsUI then fn.refreshMainSlotsUI() end
-		pcall(function() fn.saveProjectData() end)
+		fn.saveNowToDisk()
+		fn.refreshMainSlotsUI()
 		fn.setLiveStatus("Saved " .. opt.code)
 		snapPage(0)
 	end)
@@ -1630,7 +1992,51 @@ do
 	local mFull = mBtn(pReel, UDim2.fromOffset(116, 28), UDim2.fromOffset(118, 38), Color3.fromRGB(38, 92, 168), "ALL DIM 255", Color3.fromRGB(255, 255, 255), 10)
 	local cPat = mBtn(pReel, UDim2.fromOffset(114, 28), UDim2.fromOffset(238, 38), Color3.fromRGB(76, 28, 36), "CLEAR PATCH", Color3.fromRGB(255, 180, 185), 10)
 
-	local dBox = mInfo(pReel, UDim2.fromOffset(BODY_W - 6, 256), UDim2.fromOffset(0, 76), "Belum ada fixture.", Color3.fromRGB(190, 205, 228), 11)
+	local slotPrevBtn = mBtn(pReel, UDim2.fromOffset(26, 28), UDim2.fromOffset(0, 72), Color3.fromRGB(32, 38, 50), "<", Color3.fromRGB(230, 238, 250), 12)
+	local slotPillLbl = mInfo(pReel, UDim2.fromOffset(132, 28), UDim2.fromOffset(29, 72), fn.getProjectSlotSummary(state.projectSlot), Color3.fromRGB(255, 225, 140), 10)
+	local slotNextBtn = mBtn(pReel, UDim2.fromOffset(26, 28), UDim2.fromOffset(164, 72), Color3.fromRGB(32, 38, 50), ">", Color3.fromRGB(230, 238, 250), 12)
+	local saveSlotBtn = mBtn(pReel, UDim2.fromOffset(78, 28), UDim2.fromOffset(194, 72), Color3.fromRGB(42, 120, 82), "SAVE P", Color3.fromRGB(255, 255, 255), 10)
+	local loadSlotBtn = mBtn(pReel, UDim2.fromOffset(76, 28), UDim2.fromOffset(276, 72), Color3.fromRGB(48, 92, 165), "LOAD P", Color3.fromRGB(255, 255, 255), 10)
+
+	local projNameBox = Instance.new("TextBox")
+	projNameBox.Size = UDim2.fromOffset(BODY_W - 6, 26); projNameBox.Position = UDim2.fromOffset(0, 104)
+	projNameBox.BackgroundColor3 = Color3.fromRGB(24, 29, 39); projNameBox.PlaceholderText = "Label slot..."
+	projNameBox.Text = state.projectName; projNameBox.TextColor3 = Color3.fromRGB(240, 246, 255)
+	projNameBox.Font = Enum.Font.GothamMedium; projNameBox.TextSize = 10; projNameBox.ClearTextOnFocus = false; projNameBox.ZIndex = 7; projNameBox.Parent = pReel
+	Instance.new("UICorner", projNameBox).CornerRadius = UDim.new(0, 5)
+
+	local function syncProjectSlotUI()
+		local s = math.clamp(state.projectSlot, 1, PROJECT_SLOT_COUNT)
+		state.projectSlot = s
+		slotPillLbl.Text = fn.getProjectSlotSummary(s)
+		saveSlotBtn.Text = string.format("SAVE P%02d", s)
+		loadSlotBtn.Text = string.format("LOAD P%02d", s)
+		if state.projectSlotMeta[s] then projNameBox.Text = state.projectSlotMeta[s]
+		else projNameBox.Text = "Slot " .. tostring(s) end
+	end
+
+	slotPrevBtn.MouseButton1Click:Connect(function()
+		state.projectSlot = ((state.projectSlot - 2) % PROJECT_SLOT_COUNT) + 1
+		syncProjectSlotUI()
+		fn.markAutosaveDirty()
+	end)
+	slotNextBtn.MouseButton1Click:Connect(function()
+		state.projectSlot = (state.projectSlot % PROJECT_SLOT_COUNT) + 1
+		syncProjectSlotUI()
+		fn.markAutosaveDirty()
+	end)
+	saveSlotBtn.MouseButton1Click:Connect(function()
+		local ok, msg = fn.saveProjectSlot(state.projectSlot, projNameBox.Text)
+		syncProjectSlotUI()
+		fn.setLiveStatus(msg)
+	end)
+	loadSlotBtn.MouseButton1Click:Connect(function()
+		local ok, msg = fn.loadProjectSlot(state.projectSlot)
+		syncProjectSlotUI()
+		fn.setLiveStatus(msg)
+	end)
+
+	local dBox = mInfo(pReel, UDim2.fromOffset(BODY_W - 6, 256), UDim2.fromOffset(0, 136), "Belum ada fixture.", Color3.fromRGB(190, 205, 228), 11)
 	dBox.Font = Enum.Font.Code; dBox.TextXAlignment = Enum.TextXAlignment.Left; dBox.TextYAlignment = Enum.TextYAlignment.Top; dBox.TextWrapped = true
 
 	fn.syncParamAndFader = function()
@@ -1647,20 +2053,48 @@ do
 
 	fn.refreshMainSlotsUI = function()
 		local u = state.universe; fn.ensureUniverse(u)
+		local activeChase = fn.hasActiveChaseJobs()
 		for i = 1, CUE_SLOT_COUNT do
 			local s = state.cueSlotsByUniv[u][i]
 			cueBtns[i].Text = s and ("C" .. i .. "\n" .. s.name) or ("C" .. i .. "\nEMPTY")
-			cueBtns[i].BackgroundColor3 = s and Color3.fromRGB(32, 46, 68) or Color3.fromRGB(26, 31, 42)
+			cueBtns[i].BackgroundColor3 = s and ((state.activeCueSlot == i) and Color3.fromRGB(52, 118, 212) or Color3.fromRGB(32, 46, 68)) or Color3.fromRGB(26, 31, 42)
 		end
 		for i = 1, CHASE_SLOT_COUNT do
 			local s = state.chaseSlotsByUniv[u][i]
 			chsBtns[i].Text = s and ("CS" .. i .. "\n" .. s.name) or ("CS" .. i .. "\nEMPTY")
-			chsBtns[i].BackgroundColor3 = s and Color3.fromRGB(46, 40, 28) or Color3.fromRGB(26, 30, 39)
+			chsBtns[i].BackgroundColor3 = s and ((state.activeChaseSlot == i and activeChase) and Color3.fromRGB(180, 95, 32) or Color3.fromRGB(46, 40, 28)) or Color3.fromRGB(26, 30, 39)
 		end
 		for i = 1, STANDBY_SLOT_COUNT do
 			local s = state.standbySlotsByUniv[u][i]
 			sbyBtns[i].Text = s and ("SBY" .. i .. " • " .. s.name) or ("SBY" .. i .. " • EMPTY")
-			sbyBtns[i].BackgroundColor3 = s and Color3.fromRGB(28, 46, 40) or Color3.fromRGB(26, 34, 33)
+			sbyBtns[i].BackgroundColor3 = s and ((state.activeStandbySlot == i) and Color3.fromRGB(42, 115, 78) or Color3.fromRGB(28, 46, 40)) or Color3.fromRGB(26, 34, 33)
+		end
+		if state.ui.prismStdBtn then
+			if state.prismMode == "PRISM" then
+				state.ui.prismStdBtn.Text = "PRISMA • ON"
+				state.ui.prismStdBtn.BackgroundColor3 = Color3.fromRGB(58, 118, 195)
+			else
+				state.ui.prismStdBtn.Text = "PRISMA"
+				state.ui.prismStdBtn.BackgroundColor3 = Color3.fromRGB(36, 48, 72)
+			end
+		end
+		if state.ui.prismLinBtn then
+			if state.prismMode == "LINEAR" then
+				state.ui.prismLinBtn.Text = "LIN • ON"
+				state.ui.prismLinBtn.BackgroundColor3 = Color3.fromRGB(58, 118, 195)
+			else
+				state.ui.prismLinBtn.Text = "LIN"
+				state.ui.prismLinBtn.BackgroundColor3 = Color3.fromRGB(36, 48, 72)
+			end
+		end
+		if state.ui.prismRotBtn then
+			if state.prismRotateActive then
+				state.ui.prismRotBtn.Text = "ROTATE ON"
+				state.ui.prismRotBtn.BackgroundColor3 = Color3.fromRGB(48, 130, 84)
+			else
+				state.ui.prismRotBtn.Text = "ROTATE OFF"
+				state.ui.prismRotBtn.BackgroundColor3 = Color3.fromRGB(72, 48, 48)
+			end
 		end
 	end
 
@@ -1677,12 +2111,13 @@ do
 		local slots = state.shapeSlotsByUniv[state.universe] or {}
 		local badges, lines = {}, {}
 		for idx, item in ipairs(list) do
-			local tag = fn.getShortTag(item.Type); local sel = state.selectedIndices[idx] == true; local sl = slots[idx]
+			local tag = fn.getShortTag(item.Type); local sel = state.selectedIndices[idx] == true
 			local b = mBtn(gFrame, UDim2.fromOffset(66, 40), UDim2.fromOffset(0, 0), sel and Color3.fromRGB(52, 118, 212) or Color3.fromRGB(30, 36, 48), "#" .. idx .. " " .. tag .. "\n@" .. item.Address, Color3.fromRGB(245, 248, 255), 10)
 			b.LayoutOrder = idx
 			b.MouseButton1Click:Connect(function()
 				state.activeBoxIndex = idx
 				state.selectedIndices[idx] = (not sel) and true or nil
+				fn.markAutosaveDirty()
 				fn.refreshGridAndLabels()
 			end)
 			table.insert(badges, "#" .. idx .. "(" .. tag .. "@" .. item.Address .. ")")
@@ -1697,10 +2132,11 @@ do
 			dBox.Text = fn.summarizeTargetsAndDimmers(targets, expSel) .. "\n" .. table.concat(lines, "\n")
 		end
 		chModeB.Text = CHASE_MODES[resolveChaseModeIdx(state.chaseModeIdx, 1)] or "Chase"
+		syncProjectSlotUI()
 		fn.refreshShapeUI(); fn.refreshMainSlotsUI(); fn.syncParamAndFader()
 	end
 
-	local function applyRatio(pName, ratio)
+	local function applyRatio(pName: string, ratio: number)
 		fn.cancelCueTransition()
 		if pName == "Dimmer" and ratio > 0 then fn.cancelDimmerBrake() end
 		local r = math.clamp(ratio, 0, 1)
@@ -1721,10 +2157,11 @@ do
 				elseif pName == "Tilt" and type(item.Profile.TiltFine) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.TiltFine, fValNum, false) end
 			end
 		end
+		fn.markAutosaveDirty()
 		fn.syncParamAndFader()
 	end
 
-	local function setSpreadDeg(deg)
+	local function setSpreadDeg(deg: number)
 		local clamped = math.clamp(math.floor(deg + 0.5), 0, SPREAD_MAX_DEG)
 		state.shapeSpread = clamped
 		local slots = state.shapeSlotsByUniv[state.universe] or {}
@@ -1732,24 +2169,29 @@ do
 			local sl = slots[item.Index]
 			if sl and sl.running then sl.spread = clamped end
 		end
+		fn.markAutosaveDirty()
 		fn.refreshSpreadUI()
 	end
 
 	local activeDragKind, activeInputObj = nil, nil
 	local dStart, sPos = Vector2.zero, UDim2.new()
 
-	local function isPointerBegin(inp)
+	local function isPointerBegin(inp: InputObject): boolean
 		return inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch
 	end
-	local function updFaderX(px)
+	local function updFaderX(px: number)
 		applyRatio(state.activeParam, math.clamp((px - fTrack.AbsolutePosition.X) / math.max(1, fTrack.AbsoluteSize.X), 0, 1))
 	end
-	local function updSpreadX(px)
+	local function updSpreadX(px: number)
 		local r = math.clamp((px - sprTrack.AbsolutePosition.X) / math.max(1, sprTrack.AbsoluteSize.X), 0, 1)
 		setSpreadDeg(r * SPREAD_MAX_DEG)
 	end
-	local function releaseDrag(inp)
+	local function releaseDrag(inp: InputObject)
 		if activeInputObj == inp or inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			if activeDragKind == "WIN" then
+				state.winPosOffset = { x = mf.Position.X.Offset, y = mf.Position.Y.Offset }
+				fn.markAutosaveDirty()
+			end
 			activeDragKind, activeInputObj = nil, nil
 			pPref.ScrollingEnabled = true
 		end
@@ -1798,10 +2240,10 @@ do
 	end)
 	sprTrack.InputEnded:Connect(releaseDrag)
 
-	devPrev.MouseButton1Click:Connect(function() state.addDeviceIdx = ((state.addDeviceIdx - 2) % #AVAILABLE_DEVICE_TYPES) + 1; fn.refreshGridAndLabels() end)
-	devNext.MouseButton1Click:Connect(function() state.addDeviceIdx = (state.addDeviceIdx % #AVAILABLE_DEVICE_TYPES) + 1; fn.refreshGridAndLabels() end)
-	cntMin.MouseButton1Click:Connect(function() state.addCount = math.clamp(state.addCount - 1, 1, MAX_PATCH_COUNT); fn.refreshGridAndLabels() end)
-	cntPls.MouseButton1Click:Connect(function() state.addCount = math.clamp(state.addCount + 1, 1, MAX_PATCH_COUNT); fn.refreshGridAndLabels() end)
+	devPrev.MouseButton1Click:Connect(function() state.addDeviceIdx = ((state.addDeviceIdx - 2) % #AVAILABLE_DEVICE_TYPES) + 1; fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	devNext.MouseButton1Click:Connect(function() state.addDeviceIdx = (state.addDeviceIdx % #AVAILABLE_DEVICE_TYPES) + 1; fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	cntMin.MouseButton1Click:Connect(function() state.addCount = math.clamp(state.addCount - 1, 1, MAX_PATCH_COUNT); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	cntPls.MouseButton1Click:Connect(function() state.addCount = math.clamp(state.addCount + 1, 1, MAX_PATCH_COUNT); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
 	addBtn.MouseButton1Click:Connect(function()
 		local prof = fn.getProfile(AVAILABLE_DEVICE_TYPES[state.addDeviceIdx]); local sp = prof.Span or 8
 		local list = state.patchedByUniv[state.universe]; local added = {}
@@ -1813,21 +2255,23 @@ do
 		fn.flushAllDmxQueue()
 		state.selectedIndices = {}; for _, it in ipairs(added) do state.selectedIndices[it.Index] = true end
 		state.activeBoxIndex = added[#added] and added[#added].Index or nil
-		pcall(function() fn.saveProjectData() end)
+		fn.markAutosaveDirty()
 		fn.refreshGridAndLabels()
 	end)
 	univB.MouseButton1Click:Connect(function()
 		fn.stopAllShapesInUniverse(state.universe, true, true); fn.stopDimmerChase(true, true, true)
 		state.universe = (state.universe == 1) and 2 or 1; state.selectedIndices = {}; state.activeBoxIndex = nil
+		fn.markAutosaveDirty()
 		fn.refreshGridAndLabels()
 	end)
 
-	local function stepP(d)
+	local function stepP(d: number)
 		local list = state.patchedByUniv[state.universe] or {}
 		local it = state.activeBoxIndex and list[state.activeBoxIndex]
 		local ps = it and fn.getParamListForDevice(it.Type) or { "Dimmer", "Shutter", "Red", "Green", "Blue", "White" }
 		local idx = 1; for i, p in ipairs(ps) do if p == state.activeParam then idx = i; break end end
 		state.activeParam = ps[((idx - 1 + d) % #ps) + 1]
+		fn.markAutosaveDirty()
 		fn.syncParamAndFader()
 	end
 	pPrev.MouseButton1Click:Connect(function() stepP(-1) end); pNext.MouseButton1Click:Connect(function() stepP(1) end); pPill.MouseButton1Click:Connect(function() stepP(1) end)
@@ -1837,26 +2281,28 @@ do
 	state.ui.chaseToggleBtn.MouseButton1Click:Connect(function()
 		if fn.hasActiveChaseJobs() then fn.stopDimmerChase(true, false, false); fn.setLiveStatus("Chase STOP")
 		else fn.startDimmerChase(false); fn.setLiveStatus("Chase ON") end
+		fn.refreshMainSlotsUI()
 	end)
-	chModeB.MouseButton1Click:Connect(function() state.chaseModeIdx = (resolveChaseModeIdx(state.chaseModeIdx, 1) % #CHASE_MODES) + 1; state.chasePulseMode = (CHASE_MODES[state.chaseModeIdx] == "Blink"); fn.refreshGridAndLabels() end)
-	chSlowB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay + 0.02, 0.02, 1.0); fn.refreshGridAndLabels() end)
-	chFastB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay - 0.02, 0.02, 1.0); fn.refreshGridAndLabels() end)
-	chDirB.MouseButton1Click:Connect(function() state.chaseReverse = not state.chaseReverse; fn.refreshGridAndLabels() end)
+	chModeB.MouseButton1Click:Connect(function() state.chaseModeIdx = (resolveChaseModeIdx(state.chaseModeIdx, 1) % #CHASE_MODES) + 1; state.chasePulseMode = (CHASE_MODES[state.chaseModeIdx] == "Blink"); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	chSlowB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay + 0.02, 0.02, 1.0); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	chFastB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay - 0.02, 0.02, 1.0); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	chDirB.MouseButton1Click:Connect(function() state.chaseReverse = not state.chaseReverse; fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
 
 	state.ui.shapeToggleBtn.MouseButton1Click:Connect(function() fn.applyOrToggleTargetsShape(false, true); fn.refreshGridAndLabels() end)
-	state.ui.shapeTypeBtn.MouseButton1Click:Connect(function() state.shapeTypeIdx = (state.shapeTypeIdx % #SHAPE_TYPES) + 1; fn.refreshShapeUI() end)
-	state.ui.shapeDirBtn.MouseButton1Click:Connect(function() state.shapeReverse = not state.shapeReverse; fn.refreshShapeUI() end)
-	szMin.MouseButton1Click:Connect(function() state.shapeSize = math.clamp(state.shapeSize - 5, 5, 255); fn.refreshShapeUI() end)
-	szPls.MouseButton1Click:Connect(function() state.shapeSize = math.clamp(state.shapeSize + 5, 5, 255); fn.refreshShapeUI() end)
-	spMin.MouseButton1Click:Connect(function() state.shapeSpeed = math.clamp(state.shapeSpeed - 0.25, 0.25, 4.0); fn.refreshShapeUI() end)
-	spPls.MouseButton1Click:Connect(function() state.shapeSpeed = math.clamp(state.shapeSpeed + 0.25, 0.25, 4.0); fn.refreshShapeUI() end)
+	state.ui.shapeTypeBtn.MouseButton1Click:Connect(function() state.shapeTypeIdx = (state.shapeTypeIdx % #SHAPE_TYPES) + 1; fn.markAutosaveDirty(); fn.refreshShapeUI() end)
+	state.ui.shapeDirBtn.MouseButton1Click:Connect(function() state.shapeReverse = not state.shapeReverse; fn.markAutosaveDirty(); fn.refreshShapeUI() end)
+	szMin.MouseButton1Click:Connect(function() state.shapeSize = math.clamp(state.shapeSize - 5, 5, 255); fn.markAutosaveDirty(); fn.refreshShapeUI() end)
+	szPls.MouseButton1Click:Connect(function() state.shapeSize = math.clamp(state.shapeSize + 5, 5, 255); fn.markAutosaveDirty(); fn.refreshShapeUI() end)
+	spMin.MouseButton1Click:Connect(function() state.shapeSpeed = math.clamp(state.shapeSpeed - 0.25, 0.25, 4.0); fn.markAutosaveDirty(); fn.refreshShapeUI() end)
+	spPls.MouseButton1Click:Connect(function() state.shapeSpeed = math.clamp(state.shapeSpeed + 0.25, 0.25, 4.0); fn.markAutosaveDirty(); fn.refreshShapeUI() end)
 	srMin.MouseButton1Click:Connect(function() setSpreadDeg(state.shapeSpread - 15) end)
 	srPls.MouseButton1Click:Connect(function() setSpreadDeg(state.shapeSpread + 15) end)
 
 	local function doBO()
 		fn.cancelCueTransition(); fn.stopDimmerChase(false, true, true); state.activeCueSlot = nil; state.paramRatios.Dimmer = 0
 		fn.brakeDimmerPakem(state.universe, state.patchedByUniv[state.universe] or {}, BRAKE_DURATION)
-		fn.setLiveStatus("BLACKOUT"); fn.syncParamAndFager(); fn.refreshMainSlotsUI()
+		fn.markAutosaveDirty()
+		fn.setLiveStatus("BLACKOUT"); fn.syncParamAndFader(); fn.refreshMainSlotsUI()
 	end
 	boPref.MouseButton1Click:Connect(doBO); boReel.MouseButton1Click:Connect(doBO)
 	mFull.MouseButton1Click:Connect(function()
@@ -1865,15 +2311,22 @@ do
 			fn.ensureShutterOpenIfNeeded(state.universe, item, MAX_VALUE, true)
 			if type(item.Profile.Dimmer) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true) end
 		end
-		fn.flushAllDmxQueue(); fn.setLiveStatus("ALL DIM 255"); fn.syncParamAndFader()
+		fn.flushAllDmxQueue(); fn.markAutosaveDirty(); fn.setLiveStatus("ALL DIM 255"); fn.syncParamAndFader()
 	end)
 	cPat.MouseButton1Click:Connect(function()
 		fn.stopAllShapesInUniverse(state.universe, false, true); fn.stopDimmerChase(false, true, true)
 		state.patchedByUniv[state.universe], state.shapeSlotsByUniv[state.universe], state.selectedIndices, state.activeBoxIndex = {}, {}, {}, nil
 		buffer.fill(state.univBuffers[state.universe], 0, 0, MAX_CHANNELS)
-		pcall(function() fn.saveProjectData() end)
+		fn.markAutosaveDirty()
 		fn.refreshGridAndLabels()
 	end)
+
+	if loadedAutosave then
+		for u, list in pairs(state.patchedByUniv) do
+			for _, item in ipairs(list) do fn.applyCurrentRatiosToItem(u, item, true) end
+		end
+		task.spawn(function() fn.flushAllDmxQueue() end)
+	end
 
 	snapPage(0)
 	fn.refreshGridAndLabels()
