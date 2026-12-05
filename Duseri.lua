@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Multi-Job Chase Timpa + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project + Selected-Only Save + Dimmer Home on Chase Stop
+-- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Multi-Job Chase Timpa + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project + Selected-Only Save + Dimmer Home on Chase Stop + Beam-Only Prism & Linear Prism
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -39,6 +39,14 @@ local CUE_TRANSITION_DURATION = 1.5
 local CUE_SLOT_COUNT = 6
 local CHASE_SLOT_COUNT = 5
 local STANDBY_SLOT_COUNT = 4
+
+local PRISM_STD_FOCUS = 100
+local PRISM_STD_PRISM = 100
+local PRISM_STD_ROT = 0
+
+local PRISM_LIN_FOCUS = 125
+local PRISM_LIN_PRISM = 29
+local PRISM_LIN_ROT = 36
 
 local SAVE_TARGET_OPTIONS = {
 	{ kind = "CUE", slot = 1, code = "C1", fallback = "Cue 1" },
@@ -126,6 +134,7 @@ local state = {
 		Tilt = DEFAULT_BASE_TILT_RATIO, TiltFine = 0,
 		Color = 0, Gobo = 0, Prism = 0, PrismRot = 0, Focus = 0,
 	} :: { [string]: number },
+	prismMode = "NONE", -- "NONE" | "PRISM" | "LINEAR"
 	dimmerHome = {} :: { [string]: number },
 	univBuffers = {} :: { [number]: buffer },
 	lastSendTime = {} :: { [string]: number },
@@ -341,6 +350,7 @@ do
 			addCount = state.addCount,
 			activeParam = state.activeParam,
 			paramRatios = state.paramRatios,
+			prismMode = state.prismMode,
 			chaseModeIdx = resolveChaseModeIdx(state.chaseModeIdx, 1),
 			chaseStepDelay = state.chaseStepDelay,
 			chasePeakDimmer = state.chasePeakDimmer,
@@ -437,6 +447,13 @@ do
 					state.paramRatios[k] = math.clamp(v, 0, 1)
 				end
 			end
+		end
+		if data.prismMode == "PRISM" or data.prismMode == "LINEAR" then
+			state.prismMode = data.prismMode
+		elseif data.prismActive == true then
+			state.prismMode = "PRISM"
+		else
+			state.prismMode = "NONE"
 		end
 
 		state.chaseModeIdx = resolveChaseModeIdx(data.chaseModeIdx, 1)
@@ -642,6 +659,11 @@ do
 
 	fn.getProfile = function(devType: string): { [string]: any }
 		return DEVICE_PROFILES[devType] or { Group = "Generic", Span = 8, Dimmer = 0 }
+	end
+
+	fn.isBeamFixture = function(item: any): boolean
+		if not item or type(item.Profile) ~= "table" then return false end
+		return item.Profile.Group == "MovingHead"
 	end
 
 	fn.getParamListForDevice = function(devType: string): { string }
@@ -1690,14 +1712,14 @@ do
 	end)
 
 	-- Main Tab
-	local stLbl = mInfo(pMain, UDim2.new(1, -2, 0, 22), UDim2.fromOffset(0, 0), loadedAutosave and "Autosave dimuat • Ready" or "MAIN • Tap C1-C6 (2x Stop) / CS1-CS5 / SBY1-SBY4", Color3.fromRGB(160, 220, 255), 10)
+	local stLbl = mInfo(pMain, UDim2.new(1, -2, 0, 21), UDim2.fromOffset(0, 0), loadedAutosave and "Autosave dimuat • Ready" or "MAIN • Tap C1-C6 (2x Stop) / CS1-CS5 / SBY1-SBY4", Color3.fromRGB(160, 220, 255), 10)
 	stLbl.TextXAlignment = Enum.TextXAlignment.Left; stLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	local sPad = Instance.new("UIPadding", stLbl); sPad.PaddingLeft = UDim.new(0, 8); sPad.PaddingRight = UDim.new(0, 8)
 	state.ui.mainStatusLabel = stLbl
 
 	local cueBtns, chsBtns, sbyBtns, modeBtns = {}, {}, {}, {}
 	for i = 1, CUE_SLOT_COUNT do
-		local b = mBtn(pMain, UDim2.fromOffset(118, 29), UDim2.fromOffset(((i - 1) % 3) * 121, 43 + math.floor((i - 1) / 3) * 32), Color3.fromRGB(28, 34, 46), "C" .. i .. "\nEMPTY", Color3.fromRGB(175, 190, 210), 9)
+		local b = mBtn(pMain, UDim2.fromOffset(118, 27), UDim2.fromOffset(((i - 1) % 3) * 121, 26 + math.floor((i - 1) / 3) * 30), Color3.fromRGB(28, 34, 46), "C" .. i .. "\nEMPTY", Color3.fromRGB(175, 190, 210), 9)
 		b.MouseButton1Click:Connect(function()
 			fn.ensureUniverse(state.universe)
 			local ex = state.cueSlotsByUniv[state.universe][i]
@@ -1718,7 +1740,7 @@ do
 	local mNames = { "OFF", "CHASE", "CONV", "COUNTER", "BLINK", "FLOW", "ALT" }
 	local mBtnW = (BODY_W - ((#mNames - 1) * 3)) / #mNames
 	for idx, mn in ipairs(mNames) do
-		local b = mBtn(pMain, UDim2.fromOffset(mBtnW, 24), UDim2.fromOffset((idx - 1) * (mBtnW + 3), 128), Color3.fromRGB(34, 42, 56), mn, Color3.fromRGB(225, 235, 250), 8)
+		local b = mBtn(pMain, UDim2.fromOffset(mBtnW, 23), UDim2.fromOffset((idx - 1) * (mBtnW + 3), 92), Color3.fromRGB(34, 42, 56), mn, Color3.fromRGB(225, 235, 250), 8)
 		modeBtns[mn] = b
 		b.MouseButton1Click:Connect(function()
 			if mn == "OFF" then
@@ -1742,7 +1764,7 @@ do
 	end
 
 	for i = 1, CHASE_SLOT_COUNT do
-		local b = mBtn(pMain, UDim2.fromOffset(118, 28), UDim2.fromOffset(((i - 1) % 3) * 121, 156 + math.floor((i - 1) / 3) * 31), Color3.fromRGB(32, 37, 48), "CS" .. i .. "\nEMPTY", Color3.fromRGB(185, 200, 220), 9)
+		local b = mBtn(pMain, UDim2.fromOffset(118, 26), UDim2.fromOffset(((i - 1) % 3) * 121, 119 + math.floor((i - 1) / 3) * 29), Color3.fromRGB(32, 37, 48), "CS" .. i .. "\nEMPTY", Color3.fromRGB(185, 200, 220), 9)
 		b.MouseButton1Click:Connect(function()
 			fn.ensureUniverse(state.universe)
 			local ex = state.chaseSlotsByUniv[state.universe][i]
@@ -1760,7 +1782,7 @@ do
 	end
 
 	for i = 1, STANDBY_SLOT_COUNT do
-		local b = mBtn(pMain, UDim2.fromOffset(178, 25), UDim2.fromOffset(((i - 1) % 2) * 181, 240 + math.floor((i - 1) / 2) * 28), Color3.fromRGB(28, 38, 36), "SBY " .. i .. " • EMPTY", Color3.fromRGB(180, 225, 205), 9)
+		local b = mBtn(pMain, UDim2.fromOffset(178, 24), UDim2.fromOffset(((i - 1) % 2) * 181, 183 + math.floor((i - 1) / 2) * 27), Color3.fromRGB(28, 38, 36), "SBY " .. i .. " • EMPTY", Color3.fromRGB(180, 225, 205), 9)
 		b.MouseButton1Click:Connect(function()
 			fn.ensureUniverse(state.universe)
 			local ex = state.standbySlotsByUniv[state.universe][i]
@@ -1786,9 +1808,9 @@ do
 		fn.setLiveStatus(on and "Standby HOLD+" or "Standby HOLD")
 	end
 
-	mBtn(pMain, UDim2.fromOffset(118, 26), UDim2.fromOffset(0, 298), Color3.fromRGB(58, 36, 40), "HOLD (Mati)", Color3.fromRGB(255, 180, 185), 9).MouseButton1Click:Connect(function() holdBeam(false) end)
-	mBtn(pMain, UDim2.fromOffset(118, 26), UDim2.fromOffset(121, 298), Color3.fromRGB(32, 68, 48), "HOLD+ (Hidup)", Color3.fromRGB(175, 255, 205), 9).MouseButton1Click:Connect(function() holdBeam(true) end)
-	mBtn(pMain, UDim2.fromOffset(121, 26), UDim2.fromOffset(242, 298), Color3.fromRGB(92, 54, 28), "MINI BRUTE", Color3.fromRGB(255, 225, 150), 9).MouseButton1Click:Connect(function()
+	mBtn(pMain, UDim2.fromOffset(118, 25), UDim2.fromOffset(0, 242), Color3.fromRGB(58, 36, 40), "HOLD (Mati)", Color3.fromRGB(255, 180, 185), 9).MouseButton1Click:Connect(function() holdBeam(false) end)
+	mBtn(pMain, UDim2.fromOffset(118, 25), UDim2.fromOffset(121, 242), Color3.fromRGB(32, 68, 48), "HOLD+ (Hidup)", Color3.fromRGB(175, 255, 205), 9).MouseButton1Click:Connect(function() holdBeam(true) end)
+	mBtn(pMain, UDim2.fromOffset(121, 25), UDim2.fromOffset(242, 242), Color3.fromRGB(92, 54, 28), "MINI BRUTE", Color3.fromRGB(255, 225, 150), 9).MouseButton1Click:Connect(function()
 		for _, item in ipairs(fn.getTargetFixtures()) do
 			fn.ensureShutterOpenIfNeeded(state.universe, item, MAX_VALUE, true)
 			if type(item.Profile.Dimmer) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true) end
@@ -1796,6 +1818,63 @@ do
 		fn.flushAllDmxQueue()
 		fn.setLiveStatus("Mini Brute Flash")
 	end)
+
+	-- Baris Paling Bawah Main: Prism & Prisma Linear (Khusus Beam / MovingHead saja)
+	local function applyBeamPrismPreset(nextMode: string)
+		local targetMode = (state.prismMode == nextMode) and "NONE" or nextMode
+		local fVal, pVal, rVal = 0, 0, 0
+		if targetMode == "PRISM" then
+			fVal, pVal, rVal = PRISM_STD_FOCUS, PRISM_STD_PRISM, PRISM_STD_ROT
+		elseif targetMode == "LINEAR" then
+			fVal, pVal, rVal = PRISM_LIN_FOCUS, PRISM_LIN_PRISM, PRISM_LIN_ROT
+		end
+
+		local beamCount = 0
+		for _, item in ipairs(fn.getTargetFixtures()) do
+			if fn.isBeamFixture(item) then
+				beamCount += 1
+				if type(item.Profile.Focus) == "number" then
+					fn.sendChannelValue(state.universe, item.Address + item.Profile.Focus, fVal, true)
+				end
+				if type(item.Profile.Prism) == "number" then
+					fn.sendChannelValue(state.universe, item.Address + item.Profile.Prism, pVal, true)
+				end
+				if type(item.Profile.PrismRot) == "number" then
+					fn.sendChannelValue(state.universe, item.Address + item.Profile.PrismRot, rVal, true)
+				end
+			end
+		end
+
+		if beamCount == 0 then
+			fn.setLiveStatus("Tidak ada Beam (MovingHead) di target")
+			return
+		end
+
+		state.prismMode = targetMode
+		state.paramRatios.Focus = fVal / MAX_VALUE
+		state.paramRatios.Prism = pVal / MAX_VALUE
+		state.paramRatios.PrismRot = rVal / MAX_VALUE
+		fn.flushAllDmxQueue()
+		fn.markAutosaveDirty()
+		fn.syncParamAndFader()
+		fn.refreshMainSlotsUI()
+
+		if targetMode == "PRISM" then
+			fn.setLiveStatus(string.format("Beam(%d) Prisma ON (F:%d P:%d)", beamCount, fVal, pVal))
+		elseif targetMode == "LINEAR" then
+			fn.setLiveStatus(string.format("Beam(%d) Prisma Linear ON (F:%d P:%d R:%d)", beamCount, fVal, pVal, rVal))
+		else
+			fn.setLiveStatus(string.format("Beam(%d) Prisma OFF", beamCount))
+		end
+	end
+
+	local prismStdBtn = mBtn(pMain, UDim2.fromOffset(178, 28), UDim2.fromOffset(0, 273), Color3.fromRGB(36, 48, 72), "PRISMA • OFF", Color3.fromRGB(185, 220, 255), 9)
+	local prismLinBtn = mBtn(pMain, UDim2.fromOffset(182, 28), UDim2.fromOffset(181, 273), Color3.fromRGB(36, 48, 72), "PRISMA LIN • OFF", Color3.fromRGB(185, 220, 255), 9)
+	state.ui.prismStdBtn = prismStdBtn
+	state.ui.prismLinBtn = prismLinBtn
+
+	prismStdBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("PRISM") end)
+	prismLinBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("LINEAR") end)
 
 	-- Preferensi Tab
 	local devPrev = mBtn(pPref, UDim2.fromOffset(24, 24), UDim2.fromOffset(0, 0), Color3.fromRGB(32, 38, 50), "<", Color3.fromRGB(220, 230, 245), 12)
@@ -2123,6 +2202,28 @@ do
 				or (mn == "BLINK" and activeChase and (state.chasePulseMode or cm == "Blink"))
 				or (activeChase and string.upper(cm) == mn)
 			mb.BackgroundColor3 = hi and Color3.fromRGB(64, 118, 198) or Color3.fromRGB(34, 42, 56)
+		end
+		if state.ui.prismStdBtn then
+			if state.prismMode == "PRISM" then
+				state.ui.prismStdBtn.Text = "PRISMA • ON (F100/P100)"
+				state.ui.prismStdBtn.BackgroundColor3 = Color3.fromRGB(58, 118, 195)
+				state.ui.prismStdBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			else
+				state.ui.prismStdBtn.Text = "PRISMA • OFF"
+				state.ui.prismStdBtn.BackgroundColor3 = Color3.fromRGB(36, 48, 72)
+				state.ui.prismStdBtn.TextColor3 = Color3.fromRGB(185, 220, 255)
+			end
+		end
+		if state.ui.prismLinBtn then
+			if state.prismMode == "LINEAR" then
+				state.ui.prismLinBtn.Text = "PRISMA LIN • ON (125/29/36)"
+				state.ui.prismLinBtn.BackgroundColor3 = Color3.fromRGB(58, 118, 195)
+				state.ui.prismLinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			else
+				state.ui.prismLinBtn.Text = "PRISMA LIN • OFF"
+				state.ui.prismLinBtn.BackgroundColor3 = Color3.fromRGB(36, 48, 72)
+				state.ui.prismLinBtn.TextColor3 = Color3.fromRGB(185, 220, 255)
+			end
 		end
 		stLbl.Text = state.lastActionLabel
 	end
