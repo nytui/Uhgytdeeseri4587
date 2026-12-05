@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Mobile Safe Version (No File I/O / gethui dependency)
+-- DMX Controller UI (380x400) - Hybrid Auto-Save Version (Safe for Delta & PC)
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -8,6 +8,11 @@ local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local parentGui = player:WaitForChild("PlayerGui")
+
+-- Safe File System Check for Delta / Mobile Executors
+local canWriteFiles = (typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfolder) == "function" and typeof(makefolder) == "function")
+
+local SAVE_FILE_NAME = "DMXController_SaveData.json"
 
 local MAX_CHANNELS = 512
 local MIN_VALUE = 0
@@ -80,27 +85,6 @@ local DEVICE_PARAM_ORDER = {
 	["STROBE_1000W"] = { "Dimmer", "Effect", "Speed", "Color" },
 	["Parled"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "White" },
 	["Blinder"] = { "Dimmer", "Shutter", "Red", "Green", "Blue", "White" },
-}
-
-local PARAM_META = {
-	Dimmer = { label = "Dimmer", kind = "percent" },
-	Shutter = { label = "Shutter", kind = "dmx" },
-	Red = { label = "Warna R", kind = "dmx" },
-	Green = { label = "Warna G", kind = "dmx" },
-	Blue = { label = "Warna B", kind = "dmx" },
-	White = { label = "Warna W", kind = "dmx" },
-	Effect = { label = "Effect", kind = "dmx" },
-	Effect2 = { label = "Effect2", kind = "dmx" },
-	Speed = { label = "SpeedEffect", kind = "dmx" },
-	Pan = { label = "Pan", kind = "pan" },
-	PanFine = { label = "Pan Fine", kind = "dmx" },
-	Tilt = { label = "Tilt", kind = "tilt" },
-	TiltFine = { label = "Tilt Fine", kind = "dmx" },
-	Color = { label = "Color", kind = "dmx" },
-	Gobo = { label = "Gobo", kind = "dmx" },
-	Prism = { label = "Prism", kind = "dmx" },
-	PrismRot = { label = "Prisma Rot", kind = "dmx" },
-	Focus = { label = "Focus", kind = "dmx" },
 }
 
 local AVAILABLE_DEVICE_TYPES = {
@@ -232,6 +216,85 @@ local function normalizeSceneSlot(rawSlot)
 	}
 end
 
+-- Save / Load Auto System
+do
+	fn.saveProjectData = function()
+		if not canWriteFiles then return end
+		local pData = {
+			projectName = state.projectName,
+			projectSlot = state.projectSlot,
+			universes = {}
+		}
+		for univ = 1, 2 do
+			local cList = {}
+			for _, item in ipairs(state.patchedByUniv[univ] or {}) do
+				table.insert(cList, { Type = item.Type, Address = item.Address, EndAddress = item.EndAddress })
+			end
+			pData.universes[tostring(univ)] = {
+				patched = cList,
+				cues = state.cueSlotsByUniv[univ] or {},
+				chases = state.chaseSlotsByUniv[univ] or {},
+				standbys = state.standbySlotsByUniv[univ] or {},
+			}
+		end
+		pcall(function()
+			if not isfolder("DMXController") then makefolder("DMXController") end
+			writefile("DMXController/" .. SAVE_FILE_NAME, HttpService:JSONEncode(pData))
+		end)
+	end
+
+	fn.loadProjectData = function()
+		if not canWriteFiles then return end
+		pcall(function()
+			local path = "DMXController/" .. SAVE_FILE_NAME
+			if isfile and isfile(path) then
+				local content = readfile(path)
+				local data = HttpService:JSONDecode(content)
+				if data then
+					state.projectName = data.projectName or "Slot 1"
+					state.projectSlot = data.projectSlot or 1
+					if data.universes then
+						for univStr, uData in pairs(data.universes) do
+							local u = tonumber(univStr)
+							if u then
+								fn.ensureUniverse(u)
+								if uData.patched then
+									state.patchedByUniv[u] = {}
+									for _, pInfo in ipairs(uData.patched) do
+										local prof = DEVICE_PROFILES[pInfo.Type] or { Group = "Generic", Span = 8, Dimmer = 0 }
+										table.insert(state.patchedByUniv[u], {
+											Index = #state.patchedByUniv[u] + 1,
+											Type = pInfo.Type,
+											Address = pInfo.Address,
+											EndAddress = pInfo.EndAddress,
+											Profile = prof
+										})
+									end
+								end
+								if uData.cues then
+									for cSlot, cVal in pairs(uData.cues) do
+										state.cueSlotsByUniv[u][tonumber(cSlot) or cSlot] = normalizeSceneSlot(cVal)
+									end
+								end
+								if uData.chases then
+									for chSlot, chVal in pairs(uData.chases) do
+										state.chaseSlotsByUniv[u][tonumber(chSlot) or chSlot] = chVal
+									end
+								end
+								if uData.standbys then
+									for sSlot, sVal in pairs(uData.standbys) do
+										state.standbySlotsByUniv[u][tonumber(sSlot) or sSlot] = normalizeSceneSlot(sVal)
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end)
+	end
+end
+
 do
 	local function ensureUniverse(univ)
 		if not state.patchedByUniv[univ] then state.patchedByUniv[univ] = {} end
@@ -244,6 +307,9 @@ do
 	fn.ensureUniverse = ensureUniverse
 	ensureUniverse(1)
 	ensureUniverse(2)
+	
+	-- Load data awal jika ada
+	fn.loadProjectData()
 
 	local function isDmxRemote(obj)
 		return obj:IsA("RemoteEvent") or obj:IsA("UnreliableRemoteEvent")
@@ -1353,7 +1419,7 @@ do
 		fn.setLiveStatus("Mini Brute Flash")
 	end)
 
-	-- Prism / Lineer / Rotate Buttons (Khusus Beam / MovingHead)
+	-- Prism / Lineer / Rotate Buttons
 	local function applyBeamPrismPreset(nextMode)
 		local targetMode = (state.prismMode == nextMode) and "NONE" or nextMode
 		local fVal, pVal, rVal = 0, 0, 0
@@ -1491,6 +1557,7 @@ do
 
 		sBox.Text, nBox.Text, mOv.Visible = "", "", false
 		if fn.refreshMainSlotsUI then fn.refreshMainSlotsUI() end
+		fn.saveProjectData()
 		fn.setLiveStatus("Saved " .. opt.code)
 		snapPage(0)
 	end)
@@ -1574,7 +1641,6 @@ do
 
 	fn.refreshMainSlotsUI = function()
 		local u = state.universe; fn.ensureUniverse(u)
-		local activeChase = fn.hasActiveChaseJobs()
 		for i = 1, CUE_SLOT_COUNT do
 			local s = state.cueSlotsByUniv[u][i]
 			cueBtns[i].Text = s and ("C" .. i .. "\n" .. s.name) or ("C" .. i .. "\nEMPTY")
@@ -1741,6 +1807,7 @@ do
 		fn.flushAllDmxQueue()
 		state.selectedIndices = {}; for _, it in ipairs(added) do state.selectedIndices[it.Index] = true end
 		state.activeBoxIndex = added[#added] and added[#added].Index or nil
+		fn.saveProjectData()
 		fn.refreshGridAndLabels()
 	end)
 	univB.MouseButton1Click:Connect(function()
@@ -1790,7 +1857,7 @@ do
 		state.paramRatios.Dimmer = 1
 		for _, item in ipairs(state.patchedByUniv[state.universe] or {}) do
 			fn.ensureShutterOpenIfNeeded(state.universe, item, MAX_VALUE, true)
-			if type(item.Profile.Dimmer) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true) end
+			if type(item.Profile.Dimmer) ==="number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true) end
 		end
 		fn.flushAllDmxQueue(); fn.setLiveStatus("ALL DIM 255"); fn.syncParamAndFader()
 	end)
@@ -1798,6 +1865,7 @@ do
 		fn.stopAllShapesInUniverse(state.universe, false, true); fn.stopDimmerChase(false, true, true)
 		state.patchedByUniv[state.universe], state.shapeSlotsByUniv[state.universe], state.selectedIndices, state.activeBoxIndex = {}, {}, {}, nil
 		buffer.fill(state.univBuffers[state.universe], 0, 0, MAX_CHANNELS)
+		fn.saveProjectData()
 		fn.refreshGridAndLabels()
 	end)
 
