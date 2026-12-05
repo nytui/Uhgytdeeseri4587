@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full Safe Autosave & Prism Rotate Fix Version
+-- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -8,15 +8,6 @@ local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local parentGui: Instance = player:WaitForChild("PlayerGui")
-do
-	local gh = (gethui :: any)
-	if type(gh) == "function" then
-		local ok, res = pcall(gh)
-		if ok and typeof(res) == "Instance" then
-			parentGui = res
-		end
-	end
-end
 
 local AUTOSAVE_FILE = "DMXController_380x400_autosave.json"
 local PROJECT_SLOT_PREFIX = "DMXController_380x400_proj_slot_"
@@ -42,11 +33,11 @@ local STANDBY_SLOT_COUNT = 4
 
 local PRISM_STD_FOCUS = 100
 local PRISM_STD_PRISM = 100
-local PRISM_STD_ROT = 189 -- Nilai DMX Rotate Prisma (189)
+local PRISM_STD_ROT = 189
 
 local PRISM_LIN_FOCUS = 125
 local PRISM_LIN_PRISM = 29
-local PRISM_LIN_ROT = 189 -- Nilai DMX Rotate Prisma Linear (189)
+local PRISM_LIN_ROT = 189
 
 local SAVE_TARGET_OPTIONS = {
 	{ kind = "CUE", slot = 1, code = "C1", fallback = "Cue 1" },
@@ -135,7 +126,7 @@ local state = {
 		Color = 0, Gobo = 0, Prism = 0, PrismRot = 0, Focus = 0,
 	} :: { [string]: number },
 	prismMode = "NONE",
-	prismRotateActive = false, -- Status rotate prisma
+	prismRotateActive = false,
 	dimmerHome = {} :: { [string]: number },
 	univBuffers = {} :: { [number]: buffer },
 	lastSendTime = {} :: { [string]: number },
@@ -255,7 +246,6 @@ local function normalizeSceneSlot(rawSlot: any): any
 	}
 end
 
--- Safe File I/O Wrapper
 do
 	local function canFileIo(): boolean
 		local ok = pcall(function()
@@ -1779,7 +1769,7 @@ do
 		fn.markAutosaveDirty()
 		if fn.syncParamAndFader then fn.syncParamAndFader() end
 		fn.refreshMainSlotsUI()
-		fn.setLiveStatus("Prism Rotate: " .. (state.prismRotateActive and "ON (189)" : "OFF (0)"))
+		fn.setLiveStatus("Prism Rotate: " .. (state.prismRotateActive and "ON (189)" or "OFF (0)"))
 	end
 
 	local prismStdBtn = mBtn(pMain, UDim2.fromOffset(122, 28), UDim2.fromOffset(0, 273), Color3.fromRGB(36, 48, 72), "PRISMA", Color3.fromRGB(185, 220, 255), 9)
