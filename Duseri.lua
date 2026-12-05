@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Multi-Job Chase Timpa + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project + Selected-Only Save + Dimmer Home on Chase Stop + Beam-Only Prism, Linear & Rotate Prism
+-- DMX Controller UI (380x400) y- Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Multi-Job Chase Timpa + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project + Selected-Only Save + Dimmer Home on Chase Stop + Beam-Only Prism, Linear & Rotate Prism
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
