@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Multi-Job Chase Timpa + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project + Selected-Only Save + Dimmer Home on Chase Stop + Beam-Only Prism & Linear Prism
+-- DMX Controller UI (380x400) - Full: Explicit {ch,val} Serialize + Smart 2-Gruoup Shape + Multi-Job Chase Timpa + Instant Snap Cue + Flow & Alt Chase + 20-Slot Project + Selected-Only Save + Dimmer Home on Chase Stop + Beam-Only Prism, Linear & Rotate Prism
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -47,6 +47,10 @@ local PRISM_STD_ROT = 0
 local PRISM_LIN_FOCUS = 125
 local PRISM_LIN_PRISM = 29
 local PRISM_LIN_ROT = 36
+
+local PRISM_ROT_FOCUS = 125
+local PRISM_ROT_PRISM = 29
+local PRISM_ROT_ROT = 89
 
 local SAVE_TARGET_OPTIONS = {
 	{ kind = "CUE", slot = 1, code = "C1", fallback = "Cue 1" },
@@ -134,7 +138,7 @@ local state = {
 		Tilt = DEFAULT_BASE_TILT_RATIO, TiltFine = 0,
 		Color = 0, Gobo = 0, Prism = 0, PrismRot = 0, Focus = 0,
 	} :: { [string]: number },
-	prismMode = "NONE", -- "NONE" | "PRISM" | "LINEAR"
+	prismMode = "NONE", -- "NONE" | "PRISM" | "LINEAR" | "ROTATE"
 	dimmerHome = {} :: { [string]: number },
 	univBuffers = {} :: { [number]: buffer },
 	lastSendTime = {} :: { [string]: number },
@@ -322,87 +326,6 @@ do
 		return out
 	end
 
-	local function buildSnapshotPayload(): { [string]: any }
-		local serializedPatch: { [string]: { any } } = {}
-		for u, list in pairs(state.patchedByUniv) do
-			local arr = {}
-			for _, item in ipairs(list) do
-				table.insert(arr, {
-					Index = item.Index,
-					Type = item.Type,
-					Address = item.Address,
-					EndAddress = item.EndAddress,
-				})
-			end
-			serializedPatch[tostring(u)] = arr
-		end
-
-		local selArr: { string } = {}
-		for idx, isSel in pairs(state.selectedIndices) do
-			if isSel then table.insert(selArr, tostring(idx)) end
-		end
-
-		return {
-			projectSlot = state.projectSlot,
-			projectName = state.projectName,
-			universe = state.universe,
-			addDeviceIdx = state.addDeviceIdx,
-			addCount = state.addCount,
-			activeParam = state.activeParam,
-			paramRatios = state.paramRatios,
-			prismMode = state.prismMode,
-			chaseModeIdx = resolveChaseModeIdx(state.chaseModeIdx, 1),
-			chaseStepDelay = state.chaseStepDelay,
-			chasePeakDimmer = state.chasePeakDimmer,
-			chasePulseMode = state.chasePulseMode,
-			chaseReverse = state.chaseReverse,
-			shapeTypeIdx = state.shapeTypeIdx,
-			shapeSize = state.shapeSize,
-			shapeSpeed = state.shapeSpeed,
-			shapeSpread = state.shapeSpread,
-			shapeReverse = state.shapeReverse,
-			saveOptionIdx = state.saveOptionIdx,
-			patchedByUniv = serializedPatch,
-			selectedIndices = selArr,
-			cueSlotsByUniv = serializeSlotMap(state.cueSlotsByUniv),
-			chaseSlotsByUniv = serializeUnivMap(state.chaseSlotsByUniv),
-			standbySlotsByUniv = serializeSlotMap(state.standbySlotsByUniv),
-			winPosOffset = state.winPosOffset,
-		}
-	end
-
-	local function writePayloadToFile(filePath: string, payload: { [string]: any }): boolean
-		if not canFileIo() then return false end
-		local okEncode, encoded = pcall(function()
-			return HttpService:JSONEncode(payload)
-		end)
-		if not okEncode or type(encoded) ~= "string" then return false end
-
-		local okWrite = pcall(function()
-			(writefile :: any)(filePath, encoded)
-		end)
-		return okWrite == true
-	end
-
-	local function readPayloadFromFile(filePath: string): (boolean, { [string]: any }?)
-		if not canFileIo() then return false, nil end
-		local okExists, exists = pcall(function()
-			return (isfile :: any)(filePath)
-		end)
-		if not okExists or not exists then return false, nil end
-
-		local okRead, raw = pcall(function()
-			return (readfile :: any)(filePath)
-		end)
-		if not okRead or type(raw) ~= "string" or #raw == 0 then return false, nil end
-
-		local okDecode, data = pcall(function()
-			return HttpService:JSONDecode(raw)
-		end)
-		if not okDecode or type(data) ~= "table" then return false, nil end
-		return true, data
-	end
-
 	fn.refreshProjectSlotCatalog = function()
 		state.projectSlotMeta = {}
 		for s = 1, PROJECT_SLOT_COUNT do
@@ -448,7 +371,7 @@ do
 				end
 			end
 		end
-		if data.prismMode == "PRISM" or data.prismMode == "LINEAR" then
+		if data.prismMode == "PRISM" or data.prismMode == "LINEAR" or data.prismMode == "ROTATE" then
 			state.prismMode = data.prismMode
 		elseif data.prismActive == true then
 			state.prismMode = "PRISM"
@@ -520,7 +443,18 @@ do
 	end
 
 	fn.saveNowToDisk = function(): boolean
-		return writePayloadToFile(AUTOSAVE_FILE, buildSnapshotPayload())
+		local function canFileIo(): boolean
+			return type((writefile :: any)) == "function" and type((readfile :: any)) == "function" and type((isfile :: any)) == "function"
+		end
+		if not canFileIo() then return false end
+		local okEncode, encoded = pcall(function()
+			return HttpService:JSONEncode(buildSnapshotPayload())
+		end)
+		if not okEncode or type(encoded) ~= "string" then return false end
+		local okWrite = pcall(function()
+			(writefile :: any)(AUTOSAVE_FILE, encoded)
+		end)
+		return okWrite == true
 	end
 
 	fn.markAutosaveDirty = function()
@@ -530,8 +464,22 @@ do
 
 	fn.loadFromDisk = function(): boolean
 		fn.refreshProjectSlotCatalog()
-		local ok, data = readPayloadFromFile(AUTOSAVE_FILE)
-		if not ok or not data then return false end
+		local function canFileIo(): boolean
+			return type((writefile :: any)) == "function" and type((readfile :: any)) == "function" and type((isfile :: any)) == "function"
+		end
+		if not canFileIo() then return false end
+		local okExists, exists = pcall(function()
+			return (isfile :: any)(AUTOSAVE_FILE)
+		end)
+		if not okExists or not exists then return false end
+		local okRead, raw = pcall(function()
+			return (readfile :: any)(AUTOSAVE_FILE)
+		end)
+		if not okRead or type(raw) ~= "string" or #raw == 0 then return false end
+		local okDecode, data = pcall(function()
+			return HttpService:JSONDecode(raw)
+		end)
+		if not okDecode or type(data) ~= "table" then return false end
 		applyDecodedPayload(data, nil, nil)
 		return true
 	end
@@ -541,21 +489,34 @@ do
 		state.projectSlot = s
 		state.projectName = cleanLabel(rawLabel, s)
 		local payload = buildSnapshotPayload()
-		local okSlot = writePayloadToFile(getProjectSlotFilePath(s), payload)
-		writePayloadToFile(AUTOSAVE_FILE, payload)
+		local filePath = getProjectSlotFilePath(s)
+		local okSlot = false
+		if type((writefile :: any)) == "function" then
+			local okEnc, enc = pcall(function() return HttpService:JSONEncode(payload) end)
+			if okEnc then
+				pcall(function() (writefile :: any)(filePath, enc); (writefile :: any)(AUTOSAVE_FILE, enc); okSlot = true end)
+			end
+		end
 		if okSlot then
 			state.projectSlotMeta[s] = state.projectName
 			return true, string.format("Saved P%02d (%s)", s, state.projectName)
 		end
-		return false, "Gagal save slot (File I/O tidak tersedia)"
+		return false, "Gagal save slot"
 	end
 
 	fn.loadProjectSlot = function(slotIdx: number): (boolean, string)
 		local s = math.clamp(math.floor(slotIdx), 1, PROJECT_SLOT_COUNT)
-		local ok, data = readPayloadFromFile(getProjectSlotFilePath(s))
-		if not ok or not data then
-			return false, string.format("Slot P%02d kosong", s)
+		local function canFileIo(): boolean
+			return type((writefile :: any)) == "function" and type((readfile :: any)) == "function" and type((isfile :: any)) == "function"
 		end
+		if not canFileIo() then return false, "File I/O tidak tersedia" end
+		local filePath = getProjectSlotFilePath(s)
+		local okExists, exists = pcall(function() return (isfile :: any)(filePath) end)
+		if not okExists or not exists then return false, string.format("Slot P%02d kosong", s) end
+		local okRead, raw = pcall(function() return (readfile :: any)(filePath) end)
+		if not okRead or type(raw) ~= "string" or #raw == 0 then return false, string.format("Slot P%02d kosong", s) end
+		local okDecode, data = pcall(function() return HttpService:JSONDecode(raw) end)
+		if not okDecode or type(data) ~= "table" then return false, "Gagal decode slot" end
 
 		if fn.stopAllShapesInUniverse then
 			fn.stopAllShapesInUniverse(1, false, true)
@@ -567,7 +528,7 @@ do
 
 		applyDecodedPayload(data, s, data.projectName)
 		state.projectSlotMeta[s] = state.projectName
-		writePayloadToFile(AUTOSAVE_FILE, buildSnapshotPayload())
+		fn.saveNowToDisk()
 
 		for u, list in pairs(state.patchedByUniv) do
 			for _, item in ipairs(list) do
@@ -576,12 +537,8 @@ do
 				end
 			end
 		end
-		if fn.flushAllDmxQueue then
-			fn.flushAllDmxQueue()
-		end
-		if fn.refreshGridAndLabels then
-			fn.refreshGridAndLabels()
-		end
+		if fn.flushAllDmxQueue then fn.flushAllDmxQueue() end
+		if fn.refreshGridAndLabels then fn.refreshGridAndLabels() end
 		return true, string.format("Loaded P%02d (%s)", s, state.projectName)
 	end
 end
@@ -807,7 +764,7 @@ do
 	end
 end
 
--- Chase Multi-Job Timpa Block (Chase, Conv, Counter, Blink, Flow, Alt + Reverse + Dimmer Home on Stop)
+-- Chase Multi-Job Timpa Block
 do
 	fn.setLiveStatus = function(msg: string)
 		state.lastActionLabel = msg
@@ -1175,7 +1132,7 @@ do
 	end
 end
 
--- Shape Engine with Pearl 1024-style spread distribution + Smart 2-Group + Anti-Geter
+-- Shape Engine
 do
 	local function evalShape(shapeName: string, theta: number, sizeVal: number): (number, number)
 		local amp = (sizeVal * 0.5) / MAX_VALUE
@@ -1819,7 +1776,7 @@ do
 		fn.setLiveStatus("Mini Brute Flash")
 	end)
 
-	-- Baris Paling Bawah Main: Prism & Prisma Linear (Khusus Beam / MovingHead saja)
+	-- Baris Paling Bawah Main: Prism, Prisma Linear & Rotate (Khusus Beam / MovingHead saja)
 	local function applyBeamPrismPreset(nextMode: string)
 		local targetMode = (state.prismMode == nextMode) and "NONE" or nextMode
 		local fVal, pVal, rVal = 0, 0, 0
@@ -1827,6 +1784,8 @@ do
 			fVal, pVal, rVal = PRISM_STD_FOCUS, PRISM_STD_PRISM, PRISM_STD_ROT
 		elseif targetMode == "LINEAR" then
 			fVal, pVal, rVal = PRISM_LIN_FOCUS, PRISM_LIN_PRISM, PRISM_LIN_ROT
+		elseif targetMode == "ROTATE" then
+			fVal, pVal, rVal = PRISM_ROT_FOCUS, PRISM_ROT_PRISM, PRISM_ROT_ROT
 		end
 
 		local beamCount = 0
@@ -1860,21 +1819,26 @@ do
 		fn.refreshMainSlotsUI()
 
 		if targetMode == "PRISM" then
-			fn.setLiveStatus(string.format("Beam(%d) Prisma ON (F:%d P:%d)", beamCount, fVal, pVal))
+			fn.setLiveStatus(string.format("Beam(%d) Prisma ON", beamCount))
 		elseif targetMode == "LINEAR" then
-			fn.setLiveStatus(string.format("Beam(%d) Prisma Linear ON (F:%d P:%d R:%d)", beamCount, fVal, pVal, rVal))
+			fn.setLiveStatus(string.format("Beam(%d) Prisma Linear ON", beamCount))
+		elseif targetMode == "ROTATE" then
+			fn.setLiveStatus(string.format("Beam(%d) Rotate ON (Rot:%d)", beamCount, rVal))
 		else
 			fn.setLiveStatus(string.format("Beam(%d) Prisma OFF", beamCount))
 		end
 	end
 
-	local prismStdBtn = mBtn(pMain, UDim2.fromOffset(178, 28), UDim2.fromOffset(0, 273), Color3.fromRGB(36, 48, 72), "PRISMA • OFF", Color3.fromRGB(185, 220, 255), 9)
-	local prismLinBtn = mBtn(pMain, UDim2.fromOffset(182, 28), UDim2.fromOffset(181, 273), Color3.fromRGB(36, 48, 72), "PRISMA LIN • OFF", Color3.fromRGB(185, 220, 255), 9)
+	local prismStdBtn = mBtn(pMain, UDim2.fromOffset(120, 28), UDim2.fromOffset(0, 273), Color3.fromRGB(36, 48, 72), "PRISMA • OFF", Color3.fromRGB(185, 220, 255), 9)
+	local prismLinBtn = mBtn(pMain, UDim2.fromOffset(120, 28), UDim2.fromOffset(122, 273), Color3.fromRGB(36, 48, 72), "LIN • OFF", Color3.fromRGB(185, 220, 255), 9)
+	local prismRotBtn = mBtn(pMain, UDim2.fromOffset(120, 28), UDim2.fromOffset(244, 273), Color3.fromRGB(36, 48, 72), "ROTATE • OFF", Color3.fromRGB(185, 220, 255), 9)
 	state.ui.prismStdBtn = prismStdBtn
 	state.ui.prismLinBtn = prismLinBtn
+	state.ui.prismRotBtn = prismRotBtn
 
 	prismStdBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("PRISM") end)
 	prismLinBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("LINEAR") end)
+	prismRotBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("ROTATE") end)
 
 	-- Preferensi Tab
 	local devPrev = mBtn(pPref, UDim2.fromOffset(24, 24), UDim2.fromOffset(0, 0), Color3.fromRGB(32, 38, 50), "<", Color3.fromRGB(220, 230, 245), 12)
@@ -2205,7 +2169,7 @@ do
 		end
 		if state.ui.prismStdBtn then
 			if state.prismMode == "PRISM" then
-				state.ui.prismStdBtn.Text = "PRISMA • ON (F100/P100)"
+				state.ui.prismStdBtn.Text = "PRISMA • ON"
 				state.ui.prismStdBtn.BackgroundColor3 = Color3.fromRGB(58, 118, 195)
 				state.ui.prismStdBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 			else
@@ -2216,13 +2180,24 @@ do
 		end
 		if state.ui.prismLinBtn then
 			if state.prismMode == "LINEAR" then
-				state.ui.prismLinBtn.Text = "PRISMA LIN • ON (125/29/36)"
+				state.ui.prismLinBtn.Text = "LIN • ON"
 				state.ui.prismLinBtn.BackgroundColor3 = Color3.fromRGB(58, 118, 195)
 				state.ui.prismLinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 			else
-				state.ui.prismLinBtn.Text = "PRISMA LIN • OFF"
+				state.ui.prismLinBtn.Text = "LIN • OFF"
 				state.ui.prismLinBtn.BackgroundColor3 = Color3.fromRGB(36, 48, 72)
 				state.ui.prismLinBtn.TextColor3 = Color3.fromRGB(185, 220, 255)
+			end
+		end
+		if state.ui.prismRotBtn then
+			if state.prismMode == "ROTATE" then
+				state.ui.prismRotBtn.Text = "ROTATE • ON"
+				state.ui.prismRotBtn.BackgroundColor3 = Color3.fromRGB(58, 118, 195)
+				state.ui.prismRotBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			else
+				state.ui.prismRotBtn.Text = "ROTATE • OFF"
+				state.ui.prismRotBtn.BackgroundColor3 = Color3.fromRGB(36, 48, 72)
+				state.ui.prismRotBtn.TextColor3 = Color3.fromRGB(185, 220, 255)
 			end
 		end
 		stLbl.Text = state.lastActionLabel
