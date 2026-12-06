@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Boadex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1807,7 +1807,7 @@ do
 	prismLinBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("LINEAR") end)
 	prismRotBtn.MouseButton1Click:Connect(togglePrismRotate)
 
-	local kubuB = mBtn(pMain, UDim2.fromOffset(118, 26), UDim2.fromOffset(0, 328), Color3.fromRGB(44, 52, 88), "KUBU OFF", Color3.fromRGB(205, 220, 255), 9)
+	local kubuB = mBtn(pPref, UDim2.fromOffset(118, 26), UDim2.fromOffset(0, 456), Color3.fromRGB(44, 52, 88), "KUBU OFF", Color3.fromRGB(205, 220, 255), 9)
 	kubuB.MouseButton1Click:Connect(function()
 		state.chaseKubu = not state.chaseKubu
 		kubuB.Text = state.chaseKubu and "KUBU ON" or "KUBU OFF"
