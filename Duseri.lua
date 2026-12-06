@@ -141,6 +141,7 @@ local state = {
 	chasePeakDimmer = 255,
 	chasePulseMode = false,
 	chaseReverse = false,
+	chaseKubu = false,
 	chaseThread = nil :: thread?,
 	dimmerBrakeToken = 0,
 	shapeTypeIdx = 1,
@@ -912,7 +913,7 @@ do
 		return idx
 	end
 
-	local function getStepDimmerMap(n: number, step: number, mode: string, peak: number, reverse: boolean?): ({ [number]: number }, string)
+	local function getStepDimmerMapBase(n: number, step: number, mode: string, peak: number, reverse: boolean?): ({ [number]: number }, string)
 		local dimMap: { [number]: number } = {}
 		if n <= 0 then return dimMap, "Kosong" end
 		if mode == "Blink" then
@@ -956,6 +957,21 @@ do
 		return dimMap, (reverse and "REV#" or "FWD#") .. tostring(idx)
 	end
 
+	-- Kubu: beam i dan i+half dipasangkan (1,6 / 2,7 / ... / 5,10 untuk 10 beam)
+	local function getStepDimmerMap(n: number, step: number, mode: string, peak: number, reverse: boolean?, kubu: boolean?): ({ [number]: number }, string)
+		if not kubu or n < 4 then
+			return getStepDimmerMapBase(n, step, mode, peak, reverse)
+		end
+		local half = math.ceil(n / 2)
+		local slotMap, label = getStepDimmerMapBase(half, step, mode, peak, reverse)
+		local dimMap: { [number]: number } = {}
+		for i = 1, n do
+			local slot = ((i - 1) % half) + 1
+			if slotMap[slot] then dimMap[i] = slotMap[slot] end
+		end
+		return dimMap, "KUBU " .. label
+	end
+
 	fn.startDimmerChase = function(forcePulse: boolean?)
 		fn.cancelDimmerBrake()
 		fn.bumpChaseSession()
@@ -994,7 +1010,7 @@ do
 		local job = {
 			id = jobId, univ = univ, running = true, modeIdx = state.chaseModeIdx,
 			stepDelay = state.chaseStepDelay, peakDimmer = state.chasePeakDimmer,
-			pulseMode = state.chasePulseMode, reverse = state.chaseReverse,
+			pulseMode = state.chasePulseMode, reverse = state.chaseReverse, kubu = state.chaseKubu,
 			targets = dimmerTargets, thread = nil,
 		}
 		chaseJobs[jobId] = job
@@ -1007,7 +1023,7 @@ do
 				local n = #job.targets
 				local mode = CHASE_MODES[job.modeIdx] or "Chase"
 				if n > 0 then
-					local dimMap, labelHit = getStepDimmerMap(n, step, mode, job.peakDimmer, job.reverse)
+					local dimMap, labelHit = getStepDimmerMap(n, step, mode, job.peakDimmer, job.reverse, job.kubu)
 					for i, entry in ipairs(job.targets) do
 						if not job.running or chaseJobs[job.id] ~= job then return end
 						local targetDim = dimMap[i] or 0
@@ -1790,6 +1806,15 @@ do
 	prismStdBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("PRISM") end)
 	prismLinBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("LINEAR") end)
 	prismRotBtn.MouseButton1Click:Connect(togglePrismRotate)
+
+	local kubuB = mBtn(pMain, UDim2.fromOffset(118, 26), UDim2.fromOffset(0, 328), Color3.fromRGB(44, 52, 88), "KUBU OFF", Color3.fromRGB(205, 220, 255), 9)
+	kubuB.MouseButton1Click:Connect(function()
+		state.chaseKubu = not state.chaseKubu
+		kubuB.Text = state.chaseKubu and "KUBU ON" or "KUBU OFF"
+		fn.markAutosaveDirty()
+		if fn.hasActiveChaseJobs() then fn.startDimmerChase(state.chasePulseMode) end
+		fn.setLiveStatus(state.chaseKubu and "Chase kubu ON (1-6, 2-7, dst)" or "Chase kubu OFF")
+	end)
 
 	-- Preferensi Tab
 	local devPrev = mBtn(pPref, UDim2.fromOffset(24, 24), UDim2.fromOffset(0, 0), Color3.fromRGB(32, 38, 50), "<", Color3.fromRGB(220, 230, 245), 12)
