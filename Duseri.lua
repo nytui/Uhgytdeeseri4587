@@ -2218,4 +2218,114 @@ do
 		end
 	end)
 	fTrack.InputChanged:Connect(function(inp)
-		if activeDragKind == "FADER" and (inp == activeInputObj or inp.UserInputType == E
+		if activeDragKind == "FADER" and (inp == activeInputObj or inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+			updFaderX(inp.Position.X)
+		end
+	end)
+	fTrack.InputEnded:Connect(releaseDrag)
+
+	sprTrack.InputBegan:Connect(function(inp)
+		if not activeDragKind and isPointerBegin(inp) then
+			activeDragKind, activeInputObj = "SPREAD", inp
+			pPref.ScrollingEnabled = false
+			updSpreadX(inp.Position.X)
+		end
+	end)
+	sprTrack.InputChanged:Connect(function(inp)
+		if activeDragKind == "SPREAD" and (inp == activeInputObj or inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+			updSpreadX(inp.Position.X)
+		end
+	end)
+	sprTrack.InputEnded:Connect(releaseDrag)
+
+	devPrev.MouseButton1Click:Connect(function() state.addDeviceIdx = ((state.addDeviceIdx - 2) % #AVAILABLE_DEVICE_TYPES) + 1; fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	devNext.MouseButton1Click:Connect(function() state.addDeviceIdx = (state.addDeviceIdx % #AVAILABLE_DEVICE_TYPES) + 1; fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	cntMin.MouseButton1Click:Connect(function() state.addCount = math.clamp(state.addCount - 1, 1, MAX_PATCH_COUNT); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	cntPls.MouseButton1Click:Connect(function() state.addCount = math.clamp(state.addCount + 1, 1, MAX_PATCH_COUNT); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	addBtn.MouseButton1Click:Connect(function()
+		local prof = fn.getProfile(AVAILABLE_DEVICE_TYPES[state.addDeviceIdx]); local sp = prof.Span or 8
+		local list = state.patchedByUniv[state.universe]; local added = {}
+		for _ = 1, state.addCount do
+			local st = (#list > 0) and (list[#list].EndAddress + 1) or 1
+			local it = { Index = #list + 1, Type = AVAILABLE_DEVICE_TYPES[state.addDeviceIdx], Address = st, EndAddress = st + sp - 1, Profile = prof }
+			table.insert(list, it); table.insert(added, it); fn.applyCurrentRatiosToItem(state.universe, it, true)
+		end
+		fn.flushAllDmxQueue()
+		state.selectedIndices = {}; for _, it in ipairs(added) do state.selectedIndices[it.Index] = true end
+		state.activeBoxIndex = added[#added] and added[#added].Index or nil
+		fn.markAutosaveDirty()
+		fn.refreshGridAndLabels()
+	end)
+	univB.MouseButton1Click:Connect(function()
+		fn.stopAllShapesInUniverse(state.universe, true, true); fn.stopDimmerChase(true, true, true)
+		state.universe = (state.universe == 1) and 2 or 1; state.selectedIndices = {}; state.activeBoxIndex = nil
+		fn.markAutosaveDirty()
+		fn.refreshGridAndLabels()
+	end)
+
+	local function stepP(d: number)
+		local list = state.patchedByUniv[state.universe] or {}
+		local it = state.activeBoxIndex and list[state.activeBoxIndex]
+		local ps = it and fn.getParamListForDevice(it.Type) or { "Dimmer", "Shutter", "Red", "Green", "Blue", "White" }
+		local idx = 1; for i, p in ipairs(ps) do if p == state.activeParam then idx = i; break end end
+		state.activeParam = ps[((idx - 1 + d) % #ps) + 1]
+		fn.markAutosaveDirty()
+		fn.syncParamAndFader()
+	end
+	pPrev.MouseButton1Click:Connect(function() stepP(-1) end); pNext.MouseButton1Click:Connect(function() stepP(1) end); pPill.MouseButton1Click:Connect(function() stepP(1) end)
+	zBtn.MouseButton1Click:Connect(function() applyRatio(state.activeParam, 0) end)
+	fBtn.MouseButton1Click:Connect(function() applyRatio(state.activeParam, 1) end)
+
+	state.ui.chaseToggleBtn.MouseButton1Click:Connect(function()
+		if fn.hasActiveChaseJobs() then fn.stopDimmerChase(true, false, false); fn.setLiveStatus("Chase STOP")
+		else fn.startDimmerChase(false); fn.setLiveStatus("Chase ON") end
+		fn.refreshMainSlotsUI()
+	end)
+	chModeB.MouseButton1Click:Connect(function() state.chaseModeIdx = (resolveChaseModeIdx(state.chaseModeIdx, 1) % #CHASE_MODES) + 1; state.chasePulseMode = (CHASE_MODES[state.chaseModeIdx] == "Blink"); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	chSlowB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay + 0.02, 0.02, 1.0); chSpdL.Text = string.format("%.2fs", state.chaseStepDelay); fn.syncRunningChaseSpeed(); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	chFastB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay - 0.02, 0.02, 1.0); chSpdL.Text = string.format("%.2fs", state.chaseStepDelay); fn.syncRunningChaseSpeed(); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	chDirB.MouseButton1Click:Connect(function() state.chaseReverse = not state.chaseReverse; fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+
+	state.ui.shapeToggleBtn.MouseButton1Click:Connect(function() fn.applyOrToggleTargetsShape(false, true); fn.refreshGridAndLabels() end)
+	state.ui.shapeTypeBtn.MouseButton1Click:Connect(function() state.shapeTypeIdx = (state.shapeTypeIdx % #SHAPE_TYPES) + 1; fn.markAutosaveDirty(); fn.refreshShapeUI() end)
+	state.ui.shapeDirBtn.MouseButton1Click:Connect(function() state.shapeReverse = not state.shapeReverse; fn.markAutosaveDirty(); fn.refreshShapeUI() end)
+	szMin.MouseButton1Click:Connect(function() state.shapeSize = math.clamp(state.shapeSize - 5, 5, 255); fn.markAutosaveDirty(); fn.refreshShapeUI() end)
+	szPls.MouseButton1Click:Connect(function() state.shapeSize = math.clamp(state.shapeSize + 5, 5, 255); fn.markAutosaveDirty(); fn.refreshShapeUI() end)
+	spMin.MouseButton1Click:Connect(function() state.shapeSpeed = math.clamp(state.shapeSpeed - 0.25, 0.25, 4.0); fn.markAutosaveDirty(); fn.refreshShapeUI() end)
+	spPls.MouseButton1Click:Connect(function() state.shapeSpeed = math.clamp(state.shapeSpeed + 0.25, 0.25, 4.0); fn.markAutosaveDirty(); fn.refreshShapeUI() end)
+	srMin.MouseButton1Click:Connect(function() setSpreadDeg(state.shapeSpread - 15) end)
+	srPls.MouseButton1Click:Connect(function() setSpreadDeg(state.shapeSpread + 15) end)
+
+	local function doBO()
+		fn.cancelCueTransition(); fn.stopDimmerChase(false, true, true); state.activeCueSlot = nil; state.paramRatios.Dimmer = 0
+		fn.brakeDimmerPakem(state.universe, state.patchedByUniv[state.universe] or {}, BRAKE_DURATION)
+		fn.markAutosaveDirty()
+		fn.setLiveStatus("BLACKOUT"); fn.syncParamAndFader(); fn.refreshMainSlotsUI()
+	end
+	boPref.MouseButton1Click:Connect(doBO); boReel.MouseButton1Click:Connect(doBO)
+	mFull.MouseButton1Click:Connect(function()
+		state.paramRatios.Dimmer = 1
+		for _, item in ipairs(state.patchedByUniv[state.universe] or {}) do
+			fn.ensureShutterOpenIfNeeded(state.universe, item, MAX_VALUE, true)
+			if type(item.Profile.Dimmer) == "number" then fn.sendChannelValue(state.universe, item.Address + item.Profile.Dimmer, MAX_VALUE, true) end
+		end
+		fn.flushAllDmxQueue(); fn.markAutosaveDirty(); fn.setLiveStatus("ALL DIM 255"); fn.syncParamAndFader()
+	end)
+	cPat.MouseButton1Click:Connect(function()
+		fn.stopAllShapesInUniverse(state.universe, false, true); fn.stopDimmerChase(false, true, true)
+		state.patchedByUniv[state.universe], state.shapeSlotsByUniv[state.universe], state.selectedIndices, state.activeBoxIndex = {}, {}, {}, nil
+		buffer.fill(state.univBuffers[state.universe], 0, 0, MAX_CHANNELS)
+		fn.markAutosaveDirty()
+		fn.refreshGridAndLabels()
+	end)
+
+	if loadedAutosave then
+		for u, list in pairs(state.patchedByUniv) do
+			for _, item in ipairs(list) do fn.applyCurrentRatiosToItem(u, item, true) end
+		end
+		task.spawn(function() fn.flushAllDmxQueue() end)
+	end
+
+	snapPage(0)
+	fn.refreshGridAndLabels()
+end
