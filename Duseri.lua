@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Blaudex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -956,6 +956,32 @@ do
 		return dimMap, (reverse and "REV#" or "FWD#") .. tostring(idx)
 	end
 
+	-- Chase jalan paralel per jenis device (beam, wallwasher, strobo, dst).
+	-- Tiap grup punya urutan step sendiri, jadi tidak nunggu grup sebelumnya.
+	local function getStepDimmerMapPerDevice(targets: { any }, step: number, mode: string, peak: number, reverse: boolean?): ({ [number]: number }, string)
+		local groups: { [string]: { number } } = {}
+		local order: { string } = {}
+		for i, entry in ipairs(targets) do
+			local grp = (entry.item and entry.item.Profile and entry.item.Profile.Group) or "?"
+			if not groups[grp] then
+				groups[grp] = {}
+				table.insert(order, grp)
+			end
+			table.insert(groups[grp], i)
+		end
+		local out: { [number]: number } = {}
+		local label = "Kosong"
+		for _, grp in ipairs(order) do
+			local idxs = groups[grp]
+			local sub, lab = getStepDimmerMap(#idxs, step, mode, peak, reverse)
+			label = lab
+			for k, gi in ipairs(idxs) do
+				if sub[k] then out[gi] = sub[k] end
+			end
+		end
+		return out, label
+	end
+
 	fn.startDimmerChase = function(forcePulse: boolean?)
 		fn.cancelDimmerBrake()
 		fn.bumpChaseSession()
@@ -1007,7 +1033,7 @@ do
 				local n = #job.targets
 				local mode = CHASE_MODES[job.modeIdx] or "Chase"
 				if n > 0 then
-					local dimMap, labelHit = getStepDimmerMap(n, step, mode, job.peakDimmer, job.reverse)
+					local dimMap, labelHit = getStepDimmerMapPerDevice(job.targets, step, mode, job.peakDimmer, job.reverse)
 					for i, entry in ipairs(job.targets) do
 						if not job.running or chaseJobs[job.id] ~= job then return end
 						local targetDim = dimMap[i] or 0
