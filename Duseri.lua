@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bluadex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -108,7 +108,7 @@ local AVAILABLE_DEVICE_TYPES = {
 	"ClaraS14", "Wallwasher_24X3W", "StrobeBar_192_Segment", "STROBE_1000W", "Parled", "Blinder",
 }
 local CHASE_MODES = { "Chase", "Conv", "Counter", "Blink", "Flow", "Alt" }
-local SHAPE_TYPES = { "Circle", "Figure8", "Wave", "Sweep" }
+local SHAPE_TYPES = { "Circle", "Figure8", "Wave", "Sweep", "Scissor" }
 
 local state = {
 	universe = 1,
@@ -1123,7 +1123,8 @@ do
 		if shapeName == "Circle" then return math.cos(theta) * amp, math.sin(theta) * amp end
 		if shapeName == "Figure8" then return math.sin(theta) * amp, math.sin(theta * 2) * (amp * 0.75) end
 		if shapeName == "Wave" then return math.sin(theta) * amp, math.cos(theta * 0.5) * (amp * 0.35) end
-		return math.sin(theta) * amp, 0
+		if shapeName == "Scissor" then return math.sin(theta) * amp, 0 end
+			return math.sin(theta) * amp, 0
 	end
 
 	local function write16(univ: number, item: any, cKey: string, fKey: string, ratio: number, bypass: boolean?, skipFine: boolean?)
@@ -1177,6 +1178,7 @@ do
 
 		local theta = slot.phase + getSpreadOffsetRad(univ, item, slot)
 		local dPan, dTilt = evalShape(slot.shapeName, theta, slot.size * math.clamp(scale, 0, 1))
+		if slot.shapeName == "Scissor" and item.Index % 2 == 0 then dPan = -dPan end
 		if hasPan then write16(univ, item, "Pan", "PanFine", slot.basePan + dPan, bypass, skipFine) end
 		if hasTilt then write16(univ, item, "Tilt", "TiltFine", slot.baseTilt + dTilt, bypass, skipFine) end
 	end
