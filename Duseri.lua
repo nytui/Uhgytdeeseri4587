@@ -1042,6 +1042,14 @@ do
 		end)
 	end
 
+	fn.syncRunningChaseSpeed = function()
+		for _, job in pairs(chaseJobs) do
+			if job and job.running then
+				job.stepDelay = state.chaseStepDelay
+			end
+		end
+	end
+
 	fn.stopDimmerChase = function(zeroTargets: boolean?, immediateCut: boolean?, stopAllJobs: boolean?)
 		fn.bumpChaseSession()
 		local targets, explicitSel = fn.getTargetFixtures()
@@ -2274,8 +2282,8 @@ do
 		fn.refreshMainSlotsUI()
 	end)
 	chModeB.MouseButton1Click:Connect(function() state.chaseModeIdx = (resolveChaseModeIdx(state.chaseModeIdx, 1) % #CHASE_MODES) + 1; state.chasePulseMode = (CHASE_MODES[state.chaseModeIdx] == "Blink"); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
-	chSlowB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay + 0.02, 0.02, 1.0); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
-	chFastB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay - 0.02, 0.02, 1.0); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	chSlowB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay + 0.02, 0.02, 1.0); fn.syncRunningChaseSpeed(); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
+	chFastB.MouseButton1Click:Connect(function() state.chaseStepDelay = math.clamp(state.chaseStepDelay - 0.02, 0.02, 1.0); fn.syncRunningChaseSpeed(); fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
 	chDirB.MouseButton1Click:Connect(function() state.chaseReverse = not state.chaseReverse; fn.markAutosaveDirty(); fn.refreshGridAndLabels() end)
 
 	state.ui.shapeToggleBtn.MouseButton1Click:Connect(function() fn.applyOrToggleTargetsShape(false, true); fn.refreshGridAndLabels() end)
