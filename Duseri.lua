@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bluadex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
