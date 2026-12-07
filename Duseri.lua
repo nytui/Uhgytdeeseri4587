@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Blaudex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -108,7 +108,7 @@ local AVAILABLE_DEVICE_TYPES = {
 	"ClaraS14", "Wallwasher_24X3W", "StrobeBar_192_Segment", "STROBE_1000W", "Parled", "Blinder",
 }
 local CHASE_MODES = { "Chase", "Conv", "Counter", "Blink", "Flow", "Alt" }
-local SHAPE_TYPES = { "Circle", "Figure8", "Wave", "Sweep", "Scissor" }
+local SHAPE_TYPES = { "Circle", "Figure8", "Wave", "Sweep", "Scissor", "TiltSine" }
 
 local state = {
 	universe = 1,
@@ -1150,6 +1150,7 @@ do
 		if shapeName == "Figure8" then return math.sin(theta) * amp, math.sin(theta * 2) * (amp * 0.75) end
 		if shapeName == "Wave" then return math.sin(theta) * amp, math.cos(theta * 0.5) * (amp * 0.35) end
 		if shapeName == "Scissor" then return math.sin(theta) * amp, 0 end
+		if shapeName == "TiltSine" then return 0, math.sin(theta) * amp end
 			return math.sin(theta) * amp, 0
 	end
 
