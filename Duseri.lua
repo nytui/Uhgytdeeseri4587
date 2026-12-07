@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Blaudex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1617,7 +1617,7 @@ do
 	vp.Size = UDim2.new(1, -16, 0, BODY_H); vp.Position = UDim2.fromOffset(8, 72)
 	vp.BackgroundTransparency = 1; vp.Active = false; vp.ClipsDescendants = true; vp.ZIndex = 3; vp.Parent = mf
 
-	local pMain = Instance.new("Frame"); pMain.Size = UDim2.fromScale(1, 1); pMain.BackgroundTransparency = 1; pMain.Visible = true; pMain.ZIndex = 4; pMain.Parent = vp
+	local pMain = Instance.new("ScrollingFrame"); pMain.Size = UDim2.fromScale(1, 1); pMain.BackgroundTransparency = 1; pMain.BorderSizePixel = 0; pMain.ScrollBarThickness = 4; pMain.ScrollingEnabled = true; pMain.Active = true; pMain.Visible = true; pMain.ZIndex = 4; pMain.CanvasSize = UDim2.fromOffset(0, 420); pMain.Parent = vp
 	local pPref = Instance.new("ScrollingFrame")
 	pPref.Size = UDim2.fromScale(1, 1); pPref.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pPref.BorderSizePixel = 0
 	pPref.ScrollBarThickness = 4; pPref.ScrollingEnabled = true; pPref.Active = true; pPref.Visible = false; pPref.ZIndex = 5; pPref.CanvasSize = UDim2.fromOffset(0, 572); pPref.Parent = vp
@@ -1819,6 +1819,59 @@ do
 	prismStdBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("PRISM") end)
 	prismLinBtn.MouseButton1Click:Connect(function() applyBeamPrismPreset("LINEAR") end)
 	prismRotBtn.MouseButton1Click:Connect(togglePrismRotate)
+
+	-- Warna color wheel beam (nilai DMX dari manual)
+	local BEAM_COLORS = {
+		{ name = "Putih", val = 0, col = Color3.fromRGB(235, 235, 235) },
+		{ name = "Merah", val = 35, col = Color3.fromRGB(220, 40, 40) },
+		{ name = "Pink", val = 67, col = Color3.fromRGB(240, 110, 180) },
+		{ name = "Hijau", val = 100, col = Color3.fromRGB(40, 200, 80) },
+		{ name = "Biru", val = 132, col = Color3.fromRGB(50, 100, 230) },
+		{ name = "Kuning", val = 163, col = Color3.fromRGB(240, 210, 50) },
+		{ name = "Cyan", val = 195, col = Color3.fromRGB(50, 220, 230) },
+		{ name = "Ungu", val = 226, col = Color3.fromRGB(150, 70, 220) },
+	}
+
+	local function setBeamWheelColor(val: number, label: string)
+		local any = false
+		for _, item in ipairs((fn.getTargetFixtures())) do
+			if item.Profile.Group == "MovingHead" and type(item.Profile.Color) == "number" then
+				fn.sendChannelValue(state.universe, item.Address + item.Profile.Color, val, true)
+				any = true
+			end
+		end
+		fn.flushAllDmxQueue()
+		fn.setLiveStatus(any and ("Warna beam: " .. label) or "Tidak ada beam di target")
+	end
+
+	for i, c in ipairs(BEAM_COLORS) do
+		local b = mBtn(pMain, UDim2.fromOffset(48, 26), UDim2.fromOffset(5 + (i - 1) * 51, 328), c.col, c.name, Color3.fromRGB(10, 10, 14), 9)
+		b.MouseButton1Click:Connect(function() setBeamWheelColor(c.val, c.name) end)
+	end
+
+	-- Rainbow: muter 8 warna wheel beam tiap 0.6 detik
+	local rainbowTask = nil
+	local rainbowB = mBtn(pMain, UDim2.fromOffset(354, 26), UDim2.fromOffset(5, 358), Color3.fromRGB(60, 60, 80), "RAINBOW OFF", Color3.fromRGB(230, 230, 240), 9)
+	rainbowB.MouseButton1Click:Connect(function()
+		if rainbowTask then
+			task.cancel(rainbowTask)
+			rainbowTask = nil
+			rainbowB.Text = "RAINBOW OFF"
+			fn.setLiveStatus("Rainbow OFF")
+			return
+		end
+		rainbowB.Text = "RAINBOW ON"
+		rainbowTask = task.spawn(function()
+			local step = 0
+			while true do
+				local beams = {}; for _, item in ipairs((fn.getTargetFixtures())) do if item.Profile.Group == "MovingHead" and type(item.Profile.Color) == "number" then table.insert(beams, item) end end
+				for k, item in ipairs(beams) do local c = BEAM_COLORS[((step + k - 1) % #BEAM_COLORS) + 1]; fn.sendChannelValue(state.universe, item.Address + item.Profile.Color, c.val, true) end
+				fn.flushAllDmxQueue()
+				step += 1
+				task.wait(0.6)
+			end
+		end)
+	end)
 
 	-- Preferensi Tab
 	local devPrev = mBtn(pPref, UDim2.fromOffset(24, 24), UDim2.fromOffset(0, 0), Color3.fromRGB(32, 38, 50), "<", Color3.fromRGB(220, 230, 245), 12)
