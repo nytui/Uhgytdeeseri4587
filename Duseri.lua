@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Blaudex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1844,11 +1844,7 @@ do
 		fn.setLiveStatus(any and ("Warna beam: " .. label) or "Tidak ada beam di target")
 	end
 
-	for i, c in ipairs(BEAM_COLORS) do
-		local b = mBtn(pMain, UDim2.fromOffset(48, 26), UDim2.fromOffset(5 + (i - 1) * 51, 328), c.col, c.name, Color3.fromRGB(10, 10, 14), 9)
-		b.MouseButton1Click:Connect(function() setBeamWheelColor(c.val, c.name) end)
-	end
-
+	
 	-- Rainbow: muter 8 warna wheel beam tiap 0.6 detik
 	local rainbowTask = nil
 	local rainbowB = mBtn(pMain, UDim2.fromOffset(354, 26), UDim2.fromOffset(5, 358), Color3.fromRGB(60, 60, 80), "RAINBOW OFF", Color3.fromRGB(230, 230, 240), 9)
