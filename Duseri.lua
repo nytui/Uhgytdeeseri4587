@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bluadex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1840,6 +1840,9 @@ do
 		seqRefresh()
 	end)
 
+	fn.seqStop = seqStop
+	fn.seqIsRunning = function() return seqTask ~= nil end
+
 	local function seqPlay()
 		if #seqSteps == 0 then
 			fn.setLiveStatus("Belum ada step di target")
@@ -1956,6 +1959,8 @@ do
 		b.MouseButton1Click:Connect(function()
 			if mn == "OFF" then
 				fn.stopDimmerChase(true, false, false)
+				if fn.seqIsRunning() then fn.seqStop() end
+				fn.refreshMainSlotsUI()
 			elseif mn == "CHASE" then
 				state.chaseModeIdx = 1; state.chasePulseMode = false; fn.startDimmerChase(false)
 			elseif mn == "CONV" then
@@ -1978,8 +1983,13 @@ do
 		local b = mBtn(pMain, UDim2.fromOffset(118, 26), UDim2.fromOffset(((i - 1) % 3) * 121, 119 + math.floor((i - 1) / 3) * 29), Color3.fromRGB(32, 37, 48), "CS" .. i .. "\nEMPTY", Color3.fromRGB(185, 200, 220), 9)
 		b.MouseButton1Click:Connect(function()
 			-- klik CS di Main = pilih target + play step-nya
-			fn.selectSeqTarget(i)
-			fn.seqPlay()
+			-- klik CS yang lagi main = STOP, klik lainnya = pilih + play
+			if fn.seqIsRunning() and fn.getSeqSel() == i then
+				fn.seqStop()
+			else
+				fn.selectSeqTarget(i)
+				fn.seqPlay()
+			end
 			fn.refreshMainSlotsUI()
 		end)
 		chsBtns[i] = b
@@ -2433,6 +2443,7 @@ do
 			local nSt = (s and s.seq) and #s.seq or 0
 			chsBtns[i].Text = s and ("CS" .. i .. "\n" .. (s.name or ("CS" .. i)) .. (nSt > 0 and (" · " .. nSt) or "")) or ("CS" .. i .. "\nEMPTY")
 			chsBtns[i].BackgroundColor3 = s and ((state.activeChaseSlot == i and activeChase) and Color3.fromRGB(180, 95, 32) or Color3.fromRGB(46, 40, 28)) or Color3.fromRGB(26, 30, 39)
+			if fn.getSeqSel and fn.getSeqSel() == i and fn.seqIsRunning and fn.seqIsRunning() then chsBtns[i].BackgroundColor3 = Color3.fromRGB(42, 115, 78) elseif fn.getSeqSel and fn.getSeqSel() == i then chsBtns[i].BackgroundColor3 = Color3.fromRGB(48, 92, 165) end
 		end
 		for i = 1, STANDBY_SLOT_COUNT do
 			local s = state.standbySlotsByUniv[u][i]
