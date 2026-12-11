@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladuex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1681,6 +1681,49 @@ do
 		fn.setLiveStatus(on and "NYALAKAN: fixture terpilih" or "MATIKAN: fixture terpilih")
 	end
 
+	local seqRefresh
+	local loopB
+	local mkSeqBtn
+
+	local function buildSeqSlots()
+	-- Slot CS1–CS5 untuk urutan step (tersimpan selama script jalan)
+	local seqSlots: { [number]: { steps: { { number } }, dur: number, loop: boolean } } = {}
+	local seqSel = 1
+	local seqChips = {}
+		local function seqChipRefresh()
+			for i, c in ipairs(seqChips) do
+				c.BackgroundColor3 = (i == seqSel) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(34, 42, 56)
+			end
+		end
+
+		-- Pilih slot = target simpan. CAPTURE nulis ke slot yang lagi dipilih.
+		for i = 1, 5 do
+			local c = mkSeqBtn(5 + (i - 1) * 70, 214, 66, "CS" .. i, function()
+				if i == seqSel then
+					fn.setLiveStatus("Target CS" .. i .. " • " .. #seqSteps .. " step")
+					return
+				end
+				seqSlots[seqSel] = { steps = seqSteps, dur = seqDur, loop = seqLoop }
+				seqSel = i
+				local s = seqSlots[i]
+				if s then
+					seqSteps = s.steps
+					seqDur = s.dur
+					seqLoop = s.loop
+				else
+					seqSteps = {}
+				end
+				loopB.Text = seqLoop and "LOOP ON" or "LOOP OFF"
+				fn.setLiveStatus("Target CS" .. i .. " • " .. #seqSteps .. " step")
+				seqChipRefresh()
+				seqRefresh()
+			end)
+			table.insert(seqChips, c)
+		end
+		seqChipRefresh()
+
+	end
+
 	local csPickTiles = {}
 	local function csRebuildPicker()
 		for _, t in ipairs(csPickTiles) do t:Destroy() end
@@ -1689,7 +1732,7 @@ do
 		local col, row = 0, 0
 		for _, item in ipairs(list) do
 			local sel = state.selectedIndices[item.Index] == true
-			local b = mBtn(pCs, UDim2.fromOffset(56, 28), UDim2.fromOffset(5 + col * 60, 152 + row * 31),
+			local b = mBtn(pCs, UDim2.fromOffset(56, 28), UDim2.fromOffset(5 + col * 60, 286 + row * 31),
 				sel and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(34, 42, 56),
 				fn.getShortTag(item.Type) .. item.Index, Color3.fromRGB(225, 235, 250), 10)
 			local idx = item.Index
@@ -1706,10 +1749,10 @@ do
 				row += 1
 			end
 		end
-		pCs.CanvasSize = UDim2.fromOffset(0, 160 + (row + 1) * 31)
+		pCs.CanvasSize = UDim2.fromOffset(0, 294 + (row + 1) * 31)
 	end
 
-	local function seqRefresh()
+	seqRefresh = function()
 		seqLabel.Text = string.format("Step: %d • DUR %dms • %s", #seqSteps, math.floor(seqDur * 1000 + 0.5), seqLoop and "LOOP" or "1x")
 	end
 
@@ -1739,7 +1782,7 @@ do
 		fn.setLiveStatus("Sequencer STOP")
 	end
 
-	local function mkSeqBtn(x: number, y: number, w: number, text: string, onClick: () -> ())
+	mkSeqBtn = function(x: number, y: number, w: number, text: string, onClick: () -> ())
 		local b = mBtn(pCs, UDim2.fromOffset(w, 28), UDim2.fromOffset(x, y), Color3.fromRGB(34, 42, 56), text, Color3.fromRGB(225, 235, 250), 10)
 		b.MouseButton1Click:Connect(onClick)
 		return b
@@ -1777,7 +1820,6 @@ do
 
 	mkSeqBtn(170, 56, 60, "STOP", seqStop)
 
-	local loopB
 	loopB = mkSeqBtn(235, 56, 60, "LOOP OFF", function()
 		seqLoop = not seqLoop
 		loopB.Text = seqLoop and "LOOP ON" or "LOOP OFF"
@@ -1800,6 +1842,7 @@ do
 		seqRefresh()
 	end)
 
+	buildSeqSlots()
 	mkSeqBtn(5, 122, 175, "NYALAKAN", function() csSetDimmer(true) end)
 	mkSeqBtn(184, 122, 175, "MATIKAN", function() csSetDimmer(false) end)
 
