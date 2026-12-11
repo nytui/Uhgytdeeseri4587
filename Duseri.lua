@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Blaudex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1840,8 +1840,12 @@ do
 		seqRefresh()
 	end)
 
-	mkSeqBtn(105, 56, 60, "PLAY", function()
-		if #seqSteps == 0 or seqTask then return end
+	local function seqPlay()
+		if #seqSteps == 0 then
+			fn.setLiveStatus("Belum ada step di target")
+			return
+		end
+		if seqTask then seqStop() end
 		seqTask = task.spawn(function()
 			repeat
 				for _, step in ipairs(seqSteps) do
@@ -1852,7 +1856,9 @@ do
 			seqApply(nil)
 			seqTask = nil
 		end)
-	end)
+	end
+	fn.seqPlay = seqPlay
+	mkSeqBtn(105, 56, 60, "PLAY", seqPlay)
 
 	mkSeqBtn(170, 56, 60, "STOP", seqStop)
 
@@ -1971,8 +1977,9 @@ do
 	for i = 1, CHASE_SLOT_COUNT do
 		local b = mBtn(pMain, UDim2.fromOffset(118, 26), UDim2.fromOffset(((i - 1) % 3) * 121, 119 + math.floor((i - 1) / 3) * 29), Color3.fromRGB(32, 37, 48), "CS" .. i .. "\nEMPTY", Color3.fromRGB(185, 200, 220), 9)
 		b.MouseButton1Click:Connect(function()
-			-- klik CS di Main = pilih target simpan saja (chase nggak nyala)
+			-- klik CS di Main = pilih target + play step-nya
 			fn.selectSeqTarget(i)
+			fn.seqPlay()
 			fn.refreshMainSlotsUI()
 		end)
 		chsBtns[i] = b
