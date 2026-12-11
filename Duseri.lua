@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladuex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -141,6 +141,7 @@ local state = {
 	chasePeakDimmer = 255,
 	chasePulseMode = false,
 	chaseReverse = false,
+		chaseTurn = false,
 	chaseThread = nil :: thread?,
 	dimmerBrakeToken = 0,
 	shapeTypeIdx = 1,
@@ -958,7 +959,29 @@ do
 
 	-- Chase jalan paralel per jenis device (beam, wallwasher, strobo, dst).
 	-- Tiap grup punya urutan step sendiri, jadi tidak nunggu grup sebelumnya.
-	local function getStepDimmerMapPerDevice(targets: { any }, step: number, mode: string, peak: number, reverse: boolean?): ({ [number]: number }, string)
+	local function getStepDimmerMapPerDevice(targets: { any }, step: number, mode: string, peak: number, reverse: boolean?, turn: boolean?): ({ [number]: number }, string)
+		if turn then
+			local tgroups: { [string]: { number } } = {}
+			local torder: { string } = {}
+			for i, entry in ipairs(targets) do
+				local grp = (entry.item and entry.item.Profile and entry.item.Profile.Group) or "?"
+				if not tgroups[grp] then
+					tgroups[grp] = {}
+					table.insert(torder, grp)
+				end
+				table.insert(tgroups[grp], i)
+			end
+			local out: { [number]: number } = {}
+			if #torder == 0 then return out, "Kosong" end
+			local active = ((step - 1) % #torder) + 1
+			local inner = math.floor((step - 1) / #torder) + 1
+			local idxs = tgroups[torder[active]]
+			local sub, lab = getStepDimmerMap(#idxs, inner, mode, peak, reverse)
+			for k, gi in ipairs(idxs) do
+				if sub[k] then out[gi] = sub[k] end
+			end
+			return out, "GILIR " .. torder[active] .. " " .. lab
+		end
 		local groups: { [string]: { number } } = {}
 		local order: { string } = {}
 		for i, entry in ipairs(targets) do
@@ -1020,7 +1043,7 @@ do
 		local job = {
 			id = jobId, univ = univ, running = true, modeIdx = state.chaseModeIdx,
 			stepDelay = state.chaseStepDelay, peakDimmer = state.chasePeakDimmer,
-			pulseMode = state.chasePulseMode, reverse = state.chaseReverse,
+			pulseMode = state.chasePulseMode, reverse = state.chaseReverse, turn = state.chaseTurn,
 			targets = dimmerTargets, thread = nil,
 		}
 		chaseJobs[jobId] = job
@@ -1033,7 +1056,7 @@ do
 				local n = #job.targets
 				local mode = CHASE_MODES[job.modeIdx] or "Chase"
 				if n > 0 then
-					local dimMap, labelHit = getStepDimmerMapPerDevice(job.targets, step, mode, job.peakDimmer, job.reverse)
+					local dimMap, labelHit = getStepDimmerMapPerDevice(job.targets, step, mode, job.peakDimmer, job.reverse, job.turn)
 					for i, entry in ipairs(job.targets) do
 						if not job.running or chaseJobs[job.id] ~= job then return end
 						local targetDim = dimMap[i] or 0
@@ -1608,10 +1631,11 @@ do
 	tBar.BackgroundColor3 = Color3.fromRGB(22, 26, 35); tBar.BorderSizePixel = 0; tBar.Active = true; tBar.ZIndex = 3; tBar.Parent = mf
 	Instance.new("UICorner", tBar).CornerRadius = UDim.new(0, 6)
 
-	local tabW = BODY_W / 3
+	local tabW = BODY_W / 4
 	local tabMain = mBtn(tBar, UDim2.new(0, tabW - 4, 1, -4), UDim2.fromOffset(2, 2), Color3.fromRGB(48, 92, 165), "Main", Color3.fromRGB(240, 245, 255), 11, 5)
 	local tabPref = mBtn(tBar, UDim2.new(0, tabW - 4, 1, -4), UDim2.fromOffset(tabW + 2, 2), Color3.fromRGB(30, 35, 46), "Preferensi", Color3.fromRGB(240, 245, 255), 11, 5)
 	local tabReel = mBtn(tBar, UDim2.new(0, tabW - 4, 1, -4), UDim2.fromOffset(tabW * 2 + 2, 2), Color3.fromRGB(30, 35, 46), "Reel 2", Color3.fromRGB(240, 245, 255), 11, 5)
+	local tabCs = mBtn(tBar, UDim2.new(0, tabW - 4, 1, -4), UDim2.fromOffset(tabW * 3 + 2, 2), Color3.fromRGB(30, 35, 46), "cs", Color3.fromRGB(240, 245, 255), 11, 5)
 
 	local vp = Instance.new("Frame")
 	vp.Size = UDim2.new(1, -16, 0, BODY_H); vp.Position = UDim2.fromOffset(8, 72)
@@ -1625,8 +1649,122 @@ do
 	pReel.Size = UDim2.fromScale(1, 1); pReel.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pReel.BorderSizePixel = 0
 	pReel.ScrollBarThickness = 4; pReel.ScrollingEnabled = true; pReel.Active = true; pReel.Visible = false; pReel.ZIndex = 5; pReel.CanvasSize = UDim2.fromOffset(0, 398); pReel.Parent = vp
 
+	local pCs = Instance.new("ScrollingFrame")
+	pCs.Size = UDim2.fromScale(1, 1); pCs.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pCs.BorderSizePixel = 0
+	pCs.ScrollBarThickness = 4; pCs.ScrollingEnabled = true; pCs.Active = true; pCs.Visible = false; pCs.ZIndex = 5; pCs.CanvasSize = UDim2.fromOffset(0, 400); pCs.Parent = vp
+	local csTitle = Instance.new("TextLabel")
+	csTitle.Size = UDim2.new(1, -10, 0, 24); csTitle.Position = UDim2.fromOffset(5, 4); csTitle.BackgroundTransparency = 1
+	csTitle.Font = Enum.Font.Code; csTitle.TextSize = 12; csTitle.TextColor3 = Color3.fromRGB(205, 220, 255)
+	csTitle.TextXAlignment = Enum.TextXAlignment.Left; csTitle.Text = "CS Sequencer (dimmer)"; csTitle.ZIndex = 6; csTitle.Parent = pCs
+
+	local seqSteps: { { number } } = {}
+	local seqDur = 0.2
+	local seqLoop = false
+	local seqTask = nil
+
+	local seqLabel = Instance.new("TextLabel")
+	seqLabel.Size = UDim2.new(1, -10, 0, 20); seqLabel.Position = UDim2.fromOffset(5, 30); seqLabel.BackgroundTransparency = 1
+	seqLabel.Font = Enum.Font.Code; seqLabel.TextSize = 11; seqLabel.TextColor3 = Color3.fromRGB(160, 175, 200)
+	seqLabel.TextXAlignment = Enum.TextXAlignment.Left; seqLabel.ZIndex = 6; seqLabel.Parent = pCs
+
+	local function seqRefresh()
+		seqLabel.Text = string.format("Step: %d • DUR %dms • %s", #seqSteps, math.floor(seqDur * 1000 + 0.5), seqLoop and "LOOP" or "1x")
+	end
+
+	local function seqApply(step: { number }?)
+		local univ = state.universe
+		for _, item in ipairs(state.patchedByUniv[univ] or {}) do
+			local dimCh = fn.getDimmerChannel(item)
+			if dimCh then
+				local on = false
+				if step then
+					for _, idx in ipairs(step) do
+						if idx == item.Index then on = true; break end
+					end
+				end
+				fn.sendChannelValue(univ, dimCh, on and 255 or 0, true)
+			end
+		end
+		fn.flushAllDmxQueue()
+	end
+
+	local function seqStop()
+		if seqTask then
+			task.cancel(seqTask)
+			seqTask = nil
+		end
+		seqApply(nil)
+		fn.setLiveStatus("Sequencer STOP")
+	end
+
+	local function mkSeqBtn(x: number, y: number, w: number, text: string, onClick: () -> ())
+		local b = mBtn(pCs, UDim2.fromOffset(w, 28), UDim2.fromOffset(x, y), Color3.fromRGB(34, 42, 56), text, Color3.fromRGB(225, 235, 250), 10)
+		b.MouseButton1Click:Connect(onClick)
+		return b
+	end
+
+	mkSeqBtn(5, 56, 96, "CAPTURE", function()
+		local idxs = {}
+		for _, item in ipairs((fn.getTargetFixtures())) do
+			if fn.getDimmerChannel(item) then table.insert(idxs, item.Index) end
+		end
+		if #idxs == 0 then
+			fn.setLiveStatus("Pilih fixture dulu sebelum capture")
+			return
+		end
+		table.insert(seqSteps, idxs)
+		seqRefresh()
+	end)
+
+	mkSeqBtn(105, 56, 60, "PLAY", function()
+		if #seqSteps == 0 or seqTask then return end
+		seqTask = task.spawn(function()
+			repeat
+				for _, step in ipairs(seqSteps) do
+					seqApply(step)
+					task.wait(seqDur)
+				end
+			until not seqLoop
+			seqApply(nil)
+			seqTask = nil
+		end)
+	end)
+
+	mkSeqBtn(170, 56, 60, "STOP", seqStop)
+
+	local loopB
+	loopB = mkSeqBtn(235, 56, 60, "LOOP OFF", function()
+		seqLoop = not seqLoop
+		loopB.Text = seqLoop and "LOOP ON" or "LOOP OFF"
+		seqRefresh()
+	end)
+
+	mkSeqBtn(300, 56, 59, "CLEAR", function()
+		seqStop()
+		seqSteps = {}
+		seqRefresh()
+	end)
+
+	mkSeqBtn(5, 90, 84, "DUR -", function()
+		seqDur = math.clamp(seqDur - 0.05, 0.05, 2)
+		seqRefresh()
+	end)
+
+	mkSeqBtn(93, 90, 84, "DUR +", function()
+		seqDur = math.clamp(seqDur + 0.05, 0.05, 2)
+		seqRefresh()
+	end)
+
+	mkSeqBtn(181, 90, 178, "HAPUS STEP TERAKHIR", function()
+		table.remove(seqSteps)
+		seqRefresh()
+	end)
+
+	seqRefresh()
+
 	local function snapPage(idx: number)
-		pMain.Visible = (idx == 0); pPref.Visible = (idx == 1); pReel.Visible = (idx == 2)
+		pMain.Visible = (idx == 0); pPref.Visible = (idx == 1); pReel.Visible = (idx == 2); pCs.Visible = (idx == 3)
+		tabCs.BackgroundColor3 = (idx == 3) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
 		tabMain.BackgroundColor3 = (idx == 0) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
 		tabPref.BackgroundColor3 = (idx == 1) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
 		tabReel.BackgroundColor3 = (idx == 2) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
@@ -1634,6 +1772,7 @@ do
 	tabMain.MouseButton1Click:Connect(function() snapPage(0) end)
 	tabPref.MouseButton1Click:Connect(function() snapPage(1) end)
 	tabReel.MouseButton1Click:Connect(function() snapPage(2) end)
+	tabCs.MouseButton1Click:Connect(function() snapPage(3) end)
 
 	local mini = false
 	minB.MouseButton1Click:Connect(function()
@@ -1867,6 +2006,15 @@ do
 				task.wait(0.6)
 			end
 		end)
+	end)
+
+	local turnB = mBtn(pMain, UDim2.fromOffset(354, 26), UDim2.fromOffset(5, 388), Color3.fromRGB(40, 50, 70), "DEVICE GILIR OFF", Color3.fromRGB(205, 220, 255), 9)
+	turnB.MouseButton1Click:Connect(function()
+		state.chaseTurn = not state.chaseTurn
+		turnB.Text = state.chaseTurn and "DEVICE GILIR ON" or "DEVICE GILIR OFF"
+		fn.markAutosaveDirty()
+		if fn.hasActiveChaseJobs() then fn.startDimmerChase(state.chasePulseMode) end
+		fn.setLiveStatus(state.chaseTurn and "Chase gilir per device ON" or "Chase gilir per device OFF")
 	end)
 
 	-- Preferensi Tab
