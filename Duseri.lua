@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bluuadex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1681,6 +1681,34 @@ do
 		fn.setLiveStatus(on and "NYALAKAN: fixture terpilih" or "MATIKAN: fixture terpilih")
 	end
 
+	local csPickTiles = {}
+	local function csRebuildPicker()
+		for _, t in ipairs(csPickTiles) do t:Destroy() end
+		csPickTiles = {}
+		local list = state.patchedByUniv[state.universe] or {}
+		local col, row = 0, 0
+		for _, item in ipairs(list) do
+			local sel = state.selectedIndices[item.Index] == true
+			local b = mBtn(pCs, UDim2.fromOffset(56, 28), UDim2.fromOffset(5 + col * 60, 152 + row * 31),
+				sel and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(34, 42, 56),
+				fn.getShortTag(item.Type) .. item.Index, Color3.fromRGB(225, 235, 250), 10)
+			local idx = item.Index
+			b.MouseButton1Click:Connect(function()
+				state.selectedIndices[idx] = not state.selectedIndices[idx]
+				fn.markAutosaveDirty()
+				fn.refreshGridAndLabels()
+				csRebuildPicker()
+			end)
+			table.insert(csPickTiles, b)
+			col += 1
+			if col >= 6 then
+				col = 0
+				row += 1
+			end
+		end
+		pCs.CanvasSize = UDim2.fromOffset(0, 160 + (row + 1) * 31)
+	end
+
 	local function seqRefresh()
 		seqLabel.Text = string.format("Step: %d • DUR %dms • %s", #seqSteps, math.floor(seqDur * 1000 + 0.5), seqLoop and "LOOP" or "1x")
 	end
@@ -1784,6 +1812,7 @@ do
 
 	local function snapPage(idx: number)
 		pMain.Visible = (idx == 0); pPref.Visible = (idx == 1); pReel.Visible = (idx == 2); pCs.Visible = (idx == 3)
+		if idx == 3 then csRebuildPicker() end
 		tabCs.BackgroundColor3 = (idx == 3) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
 		tabMain.BackgroundColor3 = (idx == 0) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
 		tabPref.BackgroundColor3 = (idx == 1) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(30, 35, 46)
