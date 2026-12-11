@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bluadex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -474,6 +474,17 @@ do
 
 		state.cueSlotsByUniv = deserializeUnivMap(data.cueSlotsByUniv)
 		state.chaseSlotsByUniv = deserializeUnivMap(data.chaseSlotsByUniv)
+		-- balikin steps CS (seq) yang di-skip normalizeSceneSlot
+		for u, slots in pairs(state.chaseSlotsByUniv) do
+			for sIdx, sl in pairs(slots) do
+				local raw = data.chaseSlotsByUniv and data.chaseSlotsByUniv[tostring(u)] and data.chaseSlotsByUniv[tostring(u)][tostring(sIdx)]
+				if type(raw) == "table" then
+					if type(raw.seq) == "table" then sl.seq = raw.seq end
+					if type(raw.seqDur) == "number" then sl.seqDur = raw.seqDur end
+					if type(raw.seqLoop) == "boolean" then sl.seqLoop = raw.seqLoop end
+				end
+			end
+		end
 		state.standbySlotsByUniv = deserializeUnivMap(data.standbySlotsByUniv)
 		fn.ensureUniverse(1)
 		fn.ensureUniverse(2)
@@ -1754,6 +1765,11 @@ do
 			local c = mkSeqBtn(5 + (i - 1) * 70, 214, 66, "CS" .. i, function() fn.selectSeqTarget(i) end)
 			table.insert(seqChips, c)
 		end
+		local sl1 = getSlot(1)
+		if sl1 and sl1.seq then seqSteps = sl1.seq end
+		if sl1 and sl1.seqDur then seqDur = sl1.seqDur end
+		if sl1 and sl1.seqLoop ~= nil then seqLoop = sl1.seqLoop end
+		loopB.Text = seqLoop and "LOOP ON" or "LOOP OFF"
 		seqChipRefresh()
 
 	end
@@ -1894,6 +1910,7 @@ do
 
 	mkSeqBtn(181, 90, 178, "HAPUS STEP TERAKHIR", function()
 		table.remove(seqSteps)
+		fn.stashSeq(seqSel)
 		seqRefresh()
 	end)
 
