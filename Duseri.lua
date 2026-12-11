@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladuex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1684,40 +1684,74 @@ do
 	local seqRefresh
 	local loopB
 	local mkSeqBtn
+	local seqChipRefresh
 
 	local function buildSeqSlots()
-	-- Slot CS1–CS5 untuk urutan step (tersimpan selama script jalan)
-	local seqSlots: { [number]: { steps: { { number } }, dur: number, loop: boolean } } = {}
-	local seqSel = 1
-	local seqChips = {}
-		local function seqChipRefresh()
-			for i, c in ipairs(seqChips) do
-				c.BackgroundColor3 = (i == seqSel) and Color3.fromRGB(48, 92, 165) or Color3.fromRGB(34, 42, 56)
-			end
+		-- Slot CS1–CS5 = slot yang SAMA dengan chase slot di tab Main (chase config + steps)
+		local seqSel = 1
+		local seqChips = {}
+
+		local function getSlot(i)
+			fn.ensureUniverse(state.universe)
+			return state.chaseSlotsByUniv[state.universe][i]
 		end
 
-		-- Pilih slot = target simpan. CAPTURE nulis ke slot yang lagi dipilih.
-		for i = 1, 5 do
-			local c = mkSeqBtn(5 + (i - 1) * 70, 214, 66, "CS" .. i, function()
-				if i == seqSel then
-					fn.setLiveStatus("Target CS" .. i .. " • " .. #seqSteps .. " step")
-					return
-				end
-				seqSlots[seqSel] = { steps = seqSteps, dur = seqDur, loop = seqLoop }
-				seqSel = i
-				local s = seqSlots[i]
-				if s then
-					seqSteps = s.steps
-					seqDur = s.dur
-					seqLoop = s.loop
-				else
-					seqSteps = {}
-				end
-				loopB.Text = seqLoop and "LOOP ON" or "LOOP OFF"
+		-- nyimpen steps aktif ke slot i (bikin slot kalau belum ada)
+		fn.stashSeq = function(i)
+			local sl = getSlot(i)
+			if #seqSteps == 0 and not sl then return end
+			if not sl then
+				sl = { name = "CS" .. i, modeIdx = state.chaseModeIdx, stepDelay = state.chaseStepDelay, peakDimmer = state.chasePeakDimmer, pulseMode = state.chasePulseMode }
+				state.chaseSlotsByUniv[state.universe][i] = sl
+			end
+			sl.seq = seqSteps
+			sl.seqDur = seqDur
+			sl.seqLoop = seqLoop
+			fn.markAutosaveDirty()
+		end
+
+		fn.getSeqSel = function() return seqSel end
+
+		fn.selectSeqTarget = function(i)
+			if i == seqSel then
 				fn.setLiveStatus("Target CS" .. i .. " • " .. #seqSteps .. " step")
-				seqChipRefresh()
-				seqRefresh()
-			end)
+				return
+			end
+			fn.stashSeq(seqSel)
+			seqSel = i
+			local sl = getSlot(i)
+			seqSteps = (sl and sl.seq) or {}
+			if sl and sl.seqDur then seqDur = sl.seqDur end
+			if sl and sl.seqLoop ~= nil then seqLoop = sl.seqLoop end
+			loopB.Text = seqLoop and "LOOP ON" or "LOOP OFF"
+			fn.setLiveStatus("Target CS" .. i .. " • " .. #seqSteps .. " step")
+			seqChipRefresh()
+			seqRefresh()
+		end
+
+		seqChipRefresh = function()
+			for i, c in ipairs(seqChips) do
+				local sl = getSlot(i)
+				local n
+				if i == seqSel then
+					n = #seqSteps
+				else
+					n = (sl and sl.seq) and #sl.seq or 0
+				end
+				c.Text = "CS" .. i .. " · " .. (n > 0 and tostring(n) or "–")
+				if i == seqSel then
+					c.BackgroundColor3 = Color3.fromRGB(48, 92, 165)
+				elseif n > 0 then
+					c.BackgroundColor3 = Color3.fromRGB(44, 62, 88)
+				else
+					c.BackgroundColor3 = Color3.fromRGB(34, 42, 56)
+				end
+			end
+			if fn.refreshMainSlotsUI then fn.refreshMainSlotsUI() end
+		end
+
+		for i = 1, 5 do
+			local c = mkSeqBtn(5 + (i - 1) * 70, 214, 66, "CS" .. i, function() fn.selectSeqTarget(i) end)
 			table.insert(seqChips, c)
 		end
 		seqChipRefresh()
@@ -1754,6 +1788,7 @@ do
 
 	seqRefresh = function()
 		seqLabel.Text = string.format("Step: %d • DUR %dms • %s", #seqSteps, math.floor(seqDur * 1000 + 0.5), seqLoop and "LOOP" or "1x")
+		if seqChipRefresh then seqChipRefresh() end
 	end
 
 	local function seqApply(step: { number }?)
@@ -1801,6 +1836,7 @@ do
 			return
 		end
 		table.insert(seqSteps, idxs)
+		fn.stashSeq(seqSel)
 		seqRefresh()
 	end)
 
@@ -1829,6 +1865,7 @@ do
 	mkSeqBtn(300, 56, 59, "CLEAR", function()
 		seqStop()
 		seqSteps = {}
+		fn.stashSeq(seqSel)
 		seqRefresh()
 	end)
 
@@ -1934,6 +1971,7 @@ do
 	for i = 1, CHASE_SLOT_COUNT do
 		local b = mBtn(pMain, UDim2.fromOffset(118, 26), UDim2.fromOffset(((i - 1) % 3) * 121, 119 + math.floor((i - 1) / 3) * 29), Color3.fromRGB(32, 37, 48), "CS" .. i .. "\nEMPTY", Color3.fromRGB(185, 200, 220), 9)
 		b.MouseButton1Click:Connect(function()
+			fn.selectSeqTarget(i)
 			fn.ensureUniverse(state.universe)
 			local ex = state.chaseSlotsByUniv[state.universe][i]
 			if not ex then fn.setLiveStatus("CS" .. i .. " kosong"); return end
@@ -2240,7 +2278,8 @@ do
 			state.cueSlotsByUniv[u][opt.slot] = { name = lbl, channelValues = chVals, shapeSnapshots = shSnaps, chaseRunning = fn.hasActiveChaseJobs(), chaseModeIdx = safeModeIdx, chaseStepDelay = state.chaseStepDelay, chasePeakDimmer = state.chasePeakDimmer }
 			state.activeCueSlot = opt.slot
 		elseif opt.kind == "CHASE" then
-			state.chaseSlotsByUniv[u][opt.slot] = { name = lbl, modeIdx = safeModeIdx, stepDelay = state.chaseStepDelay, peakDimmer = state.chasePeakDimmer, pulseMode = state.chasePulseMode }
+			local oldSl = state.chaseSlotsByUniv[u][opt.slot]
+			state.chaseSlotsByUniv[u][opt.slot] = { name = lbl, modeIdx = safeModeIdx, stepDelay = state.chaseStepDelay, peakDimmer = state.chasePeakDimmer, pulseMode = state.chasePulseMode, seq = oldSl and oldSl.seq, seqDur = oldSl and oldSl.seqDur, seqLoop = oldSl and oldSl.seqLoop }
 			state.activeChaseSlot = opt.slot
 		elseif opt.kind == "STANDBY" then
 			local chVals = {}
@@ -2393,7 +2432,8 @@ do
 		end
 		for i = 1, CHASE_SLOT_COUNT do
 			local s = state.chaseSlotsByUniv[u][i]
-			chsBtns[i].Text = s and ("CS" .. i .. "\n" .. s.name) or ("CS" .. i .. "\nEMPTY")
+			local nSt = (s and s.seq) and #s.seq or 0
+			chsBtns[i].Text = s and ("CS" .. i .. "\n" .. (s.name or ("CS" .. i)) .. (nSt > 0 and (" · " .. nSt) or "")) or ("CS" .. i .. "\nEMPTY")
 			chsBtns[i].BackgroundColor3 = s and ((state.activeChaseSlot == i and activeChase) and Color3.fromRGB(180, 95, 32) or Color3.fromRGB(46, 40, 28)) or Color3.fromRGB(26, 30, 39)
 		end
 		for i = 1, STANDBY_SLOT_COUNT do
