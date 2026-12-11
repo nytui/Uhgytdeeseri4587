@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Blaudex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1971,17 +1971,8 @@ do
 	for i = 1, CHASE_SLOT_COUNT do
 		local b = mBtn(pMain, UDim2.fromOffset(118, 26), UDim2.fromOffset(((i - 1) % 3) * 121, 119 + math.floor((i - 1) / 3) * 29), Color3.fromRGB(32, 37, 48), "CS" .. i .. "\nEMPTY", Color3.fromRGB(185, 200, 220), 9)
 		b.MouseButton1Click:Connect(function()
+			-- klik CS di Main = pilih target simpan saja (chase nggak nyala)
 			fn.selectSeqTarget(i)
-			fn.ensureUniverse(state.universe)
-			local ex = state.chaseSlotsByUniv[state.universe][i]
-			if not ex then fn.setLiveStatus("CS" .. i .. " kosong"); return end
-			state.chaseModeIdx = resolveChaseModeIdx(ex.modeIdx, state.chaseModeIdx)
-			state.chaseStepDelay = ex.stepDelay or state.chaseStepDelay
-			state.chasePeakDimmer = ex.peakDimmer or state.chasePeakDimmer
-			state.chasePulseMode = ex.pulseMode == true
-			fn.startDimmerChase(state.chasePulseMode)
-			state.activeChaseSlot = i
-			fn.markAutosaveDirty()
 			fn.refreshMainSlotsUI()
 		end)
 		chsBtns[i] = b
