@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bluuadex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1641,7 +1641,7 @@ do
 	vp.Size = UDim2.new(1, -16, 0, BODY_H); vp.Position = UDim2.fromOffset(8, 72)
 	vp.BackgroundTransparency = 1; vp.Active = false; vp.ClipsDescendants = true; vp.ZIndex = 3; vp.Parent = mf
 
-	local pMain = Instance.new("ScrollingFrame"); pMain.Size = UDim2.fromScale(1, 1); pMain.BackgroundTransparency = 1; pMain.BorderSizePixel = 0; pMain.ScrollBarThickness = 4; pMain.ScrollingEnabled = true; pMain.Active = true; pMain.Visible = true; pMain.ZIndex = 4; pMain.CanvasSize = UDim2.fromOffset(0, 420); pMain.Parent = vp
+	local pMain = Instance.new("ScrollingFrame"); pMain.Size = UDim2.fromScale(1, 1); pMain.BackgroundTransparency = 1; pMain.BorderSizePixel = 0; pMain.ScrollBarThickness = 4; pMain.ScrollingEnabled = true; pMain.Active = true; pMain.Visible = true; pMain.ZIndex = 4; pMain.CanvasSize = UDim2.fromOffset(0, 460); pMain.Parent = vp
 	local pPref = Instance.new("ScrollingFrame")
 	pPref.Size = UDim2.fromScale(1, 1); pPref.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pPref.BorderSizePixel = 0
 	pPref.ScrollBarThickness = 4; pPref.ScrollingEnabled = true; pPref.Active = true; pPref.Visible = false; pPref.ZIndex = 5; pPref.CanvasSize = UDim2.fromOffset(0, 572); pPref.Parent = vp
@@ -1666,6 +1666,20 @@ do
 	seqLabel.Size = UDim2.new(1, -10, 0, 20); seqLabel.Position = UDim2.fromOffset(5, 30); seqLabel.BackgroundTransparency = 1
 	seqLabel.Font = Enum.Font.Code; seqLabel.TextSize = 11; seqLabel.TextColor3 = Color3.fromRGB(160, 175, 200)
 	seqLabel.TextXAlignment = Enum.TextXAlignment.Left; seqLabel.ZIndex = 6; seqLabel.Parent = pCs
+
+	local function csSetDimmer(on: boolean)
+		local targets, explicit = fn.getTargetFixtures()
+		if not explicit then
+			fn.setLiveStatus("Pilih fixture dulu")
+			return
+		end
+		for _, item in ipairs(targets) do
+			local dimCh = fn.getDimmerChannel(item)
+			if dimCh then fn.sendChannelValue(state.universe, dimCh, on and 255 or 0, true) end
+		end
+		fn.flushAllDmxQueue()
+		fn.setLiveStatus(on and "NYALAKAN: fixture terpilih" or "MATIKAN: fixture terpilih")
+	end
 
 	local function seqRefresh()
 		seqLabel.Text = string.format("Step: %d • DUR %dms • %s", #seqSteps, math.floor(seqDur * 1000 + 0.5), seqLoop and "LOOP" or "1x")
@@ -1705,11 +1719,14 @@ do
 
 	mkSeqBtn(5, 56, 96, "CAPTURE", function()
 		local idxs = {}
-		for _, item in ipairs((fn.getTargetFixtures())) do
-			if fn.getDimmerChannel(item) then table.insert(idxs, item.Index) end
+		local univ = state.universe
+		local buf = state.univBuffers[univ]
+		for _, item in ipairs(state.patchedByUniv[univ] or {}) do
+			local dimCh = fn.getDimmerChannel(item)
+			if dimCh and buf and buffer.readu8(buf, dimCh - 1) > 0 then table.insert(idxs, item.Index) end
 		end
 		if #idxs == 0 then
-			fn.setLiveStatus("Pilih fixture dulu sebelum capture")
+			fn.setLiveStatus("Tidak ada fixture yang nyala")
 			return
 		end
 		table.insert(seqSteps, idxs)
@@ -1754,6 +1771,9 @@ do
 		seqDur = math.clamp(seqDur + 0.05, 0.05, 2)
 		seqRefresh()
 	end)
+
+	mkSeqBtn(5, 122, 175, "NYALAKAN", function() csSetDimmer(true) end)
+	mkSeqBtn(184, 122, 175, "MATIKAN", function() csSetDimmer(false) end)
 
 	mkSeqBtn(181, 90, 178, "HAPUS STEP TERAKHIR", function()
 		table.remove(seqSteps)
@@ -2017,6 +2037,22 @@ do
 		fn.setLiveStatus(state.chaseTurn and "Chase gilir per device ON" or "Chase gilir per device OFF")
 	end)
 
+	-- NYALAKAN / MATIKAN: hanya fixture yang dipilih (dimmer penuh / nol)
+	local function setSelectedDimmer(on: boolean)
+		local targets, explicit = fn.getTargetFixtures()
+		if not explicit then
+			fn.setLiveStatus("Pilih fixture dulu")
+			return
+		end
+		for _, item in ipairs(targets) do
+			local dimCh = fn.getDimmerChannel(item)
+			if dimCh then fn.sendChannelValue(state.universe, dimCh, on and 255 or 0, true) end
+		end
+		fn.flushAllDmxQueue()
+		fn.setLiveStatus(on and "NYALAKAN: fixture terpilih" or "MATIKAN: fixture terpilih")
+	end
+
+		
 	-- Preferensi Tab
 	local devPrev = mBtn(pPref, UDim2.fromOffset(24, 24), UDim2.fromOffset(0, 0), Color3.fromRGB(32, 38, 50), "<", Color3.fromRGB(220, 230, 245), 12)
 	local devLbl = mBtn(pPref, UDim2.fromOffset(140, 24), UDim2.fromOffset(27, 0), Color3.fromRGB(26, 31, 41), fn.getShortTag(AVAILABLE_DEVICE_TYPES[1]), Color3.fromRGB(240, 245, 255), 10)
