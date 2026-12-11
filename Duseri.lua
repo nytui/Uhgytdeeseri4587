@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladuex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -608,7 +608,7 @@ do
 
 	fn.getShortTag = function(devType: string): string
 		local s = string.lower(devType)
-		if string.find(s, "clara", 1, true) then return "CL" end
+		if string.find(s, "clara", 1, true) then return "BM" end
 		if string.find(s, "wallwasher", 1, true) then return "WW" end
 		if string.find(s, "strobebar", 1, true) then return "SB" end
 		if string.find(s, "strobe", 1, true) then return "ST" end
@@ -2019,7 +2019,7 @@ do
 
 	-- Preferensi Tab
 	local devPrev = mBtn(pPref, UDim2.fromOffset(24, 24), UDim2.fromOffset(0, 0), Color3.fromRGB(32, 38, 50), "<", Color3.fromRGB(220, 230, 245), 12)
-	local devLbl = mBtn(pPref, UDim2.fromOffset(140, 24), UDim2.fromOffset(27, 0), Color3.fromRGB(26, 31, 41), AVAILABLE_DEVICE_TYPES[1], Color3.fromRGB(240, 245, 255), 10)
+	local devLbl = mBtn(pPref, UDim2.fromOffset(140, 24), UDim2.fromOffset(27, 0), Color3.fromRGB(26, 31, 41), fn.getShortTag(AVAILABLE_DEVICE_TYPES[1]), Color3.fromRGB(240, 245, 255), 10)
 	local devNext = mBtn(pPref, UDim2.fromOffset(24, 24), UDim2.fromOffset(170, 0), Color3.fromRGB(32, 38, 50), ">", Color3.fromRGB(220, 230, 245), 12)
 	local cntMin = mBtn(pPref, UDim2.fromOffset(20, 24), UDim2.fromOffset(197, 0), Color3.fromRGB(36, 42, 56), "-", Color3.fromRGB(235, 242, 255), 12)
 	local cntLbl = mInfo(pPref, UDim2.fromOffset(22, 24), UDim2.fromOffset(217, 0), "1", Color3.fromRGB(130, 220, 255), 11)
@@ -2324,7 +2324,7 @@ do
 
 	fn.refreshGridAndLabels = function()
 		local dev = AVAILABLE_DEVICE_TYPES[state.addDeviceIdx]
-		univB.Text = "U" .. state.universe; devLbl.Text = dev; cntLbl.Text = tostring(state.addCount)
+		univB.Text = "U" .. state.universe; devLbl.Text = fn.getShortTag(dev); cntLbl.Text = tostring(state.addCount)
 		addBtn.Text = (state.addCount > 1) and ("+ Patch x" .. state.addCount) or "+ Patch"
 		local prof = fn.getProfile(dev); local sp = prof.Span or 8
 		local list = state.patchedByUniv[state.universe] or {}
