@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bltadex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1672,6 +1672,7 @@ do
 	local seqDur = 0.2
 	local seqLoop = false
 	local seqTask = nil
+	local seqHome: { [number]: number } = {}
 
 	local seqLabel = Instance.new("TextLabel")
 	seqLabel.Size = UDim2.new(1, -10, 0, 20); seqLabel.Position = UDim2.fromOffset(5, 30); seqLabel.BackgroundTransparency = 1
@@ -1812,13 +1813,17 @@ do
 		for _, item in ipairs(state.patchedByUniv[univ] or {}) do
 			local dimCh = fn.getDimmerChannel(item)
 			if dimCh then
-				local on = false
+				local val
 				if step then
+					val = 0
 					for _, idx in ipairs(step) do
-						if idx == item.Index then on = true; break end
+						if idx == item.Index then val = 255; break end
 					end
+				else
+					-- selesai/STOP: balik ke nilai dimmer sebelum CS jalan (0 jadi 255), kayak chase home
+					val = seqHome[dimCh] or 255
 				end
-				fn.sendChannelValue(univ, dimCh, on and 255 or 0, true)
+				fn.sendChannelValue(univ, dimCh, val, true)
 			end
 		end
 		fn.flushAllDmxQueue()
@@ -1865,6 +1870,15 @@ do
 			return
 		end
 		if seqTask then seqStop() end
+		-- catat dimmer sebelum CS jalan (0 jadi 255) buat dikembalikan pas STOP
+		seqHome = {}
+		for _, item in ipairs(state.patchedByUniv[state.universe] or {}) do
+			local dimCh = fn.getDimmerChannel(item)
+			if dimCh then
+				local v = buffer.readu8(state.univBuffers[state.universe], dimCh - 1)
+				seqHome[dimCh] = v > 0 and v or 255
+			end
+		end
 		seqTask = task.spawn(function()
 			repeat
 				for _, step in ipairs(seqSteps) do
