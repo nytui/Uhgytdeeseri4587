@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Blaudex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -2548,6 +2548,16 @@ do
 	end)
 
 	local dBox = mInfo(pReel, UDim2.fromOffset(BODY_W - 6, 256), UDim2.fromOffset(0, 136), "Belum ada fixture.", Color3.fromRGB(190, 205, 228), 11)
+	-- sembunyikan / munculkan panel PLAY (pill bawah)
+	local hidePanelBtn = mBtn(pReel, UDim2.fromOffset(183, 28), UDim2.fromOffset(0, 400), Color3.fromRGB(58, 58, 58), "SEMBUNYIKAN PANEL", Color3.fromRGB(230, 238, 250), 10)
+	hidePanelBtn.MouseButton1Click:Connect(function()
+		if fn.setPlayPanelVisible then fn.setPlayPanelVisible(false) end
+	end)
+	local showPanelBtn = mBtn(pReel, UDim2.fromOffset(183, 28), UDim2.fromOffset(191, 400), Color3.fromRGB(0, 125, 143), "MUNCULKAN PANEL", Color3.fromRGB(240, 250, 255), 10)
+	showPanelBtn.MouseButton1Click:Connect(function()
+		if fn.setPlayPanelVisible then fn.setPlayPanelVisible(true) end
+	end)
+	pReel.CanvasSize = UDim2.fromOffset(0, 436)
 	dBox.Font = Enum.Font.Code; dBox.TextXAlignment = Enum.TextXAlignment.Left; dBox.TextYAlignment = Enum.TextYAlignment.Top; dBox.TextWrapped = true
 
 	fn.syncParamAndFader = function()
@@ -2845,6 +2855,7 @@ do
 		local psg = Instance.new("ScreenGui")
 		psg.Name = "DMXPlayPanel"; psg.ResetOnSpawn = false; psg.DisplayOrder = 60
 		psg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; psg.Parent = pg
+		fn.setPlayPanelVisible = function(v: boolean) psg.Enabled = v end
 
 		local PANEL_W, PANEL_H = 380, 44
 		local pf = Instance.new("Frame")
