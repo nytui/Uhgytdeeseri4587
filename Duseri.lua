@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladex uF9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1820,7 +1820,7 @@ do
 			end
 		end
 		for i, def in ipairs(FILTER_DEFS) do
-			local b = mBtn(pMain, UDim2.fromOffset(72, 26), UDim2.fromOffset(5 + (i - 1) * 74, 420), Color3.fromRGB(58, 58, 58), def[2], Color3.fromRGB(170, 170, 170), 9)
+			local b = mBtn(pCs, UDim2.fromOffset(72, 26), UDim2.fromOffset(5 + (i - 1) * 74, 246), Color3.fromRGB(58, 58, 58), def[2], Color3.fromRGB(170, 170, 170), 9)
 			local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(0, 13); corner.Parent = b
 			b.MouseButton1Click:Connect(function()
 				seqFilter[def[1]] = not seqFilter[def[1]]
