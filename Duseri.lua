@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Blaudex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1701,6 +1701,7 @@ do
 	local seqLoop = false
 	local seqTask = nil
 	local seqHome: { [number]: number } = {}
+	local seqAttrHome: { [number]: number } = {}
 	local DEFAULT_FILTER = { dim = true, color = true, effect = true, gobo = false, prism = false }
 	local function copyFilter(f: any)
 		return { dim = f.dim == true, color = f.color == true, effect = f.effect == true, gobo = f.gobo == true, prism = f.prism == true }
@@ -1751,7 +1752,6 @@ do
 		-- nyimpen steps aktif ke slot i (bikin slot kalau belum ada)
 		fn.stashSeq = function(i)
 			local sl = getSlot(i)
-			if #seqSteps == 0 and not sl then return end
 			if not sl then
 				sl = { name = "CS" .. i, modeIdx = state.chaseModeIdx, stepDelay = state.chaseStepDelay, peakDimmer = state.chasePeakDimmer, pulseMode = state.chasePulseMode }
 				state.chaseSlotsByUniv[state.universe][i] = sl
@@ -1820,7 +1820,7 @@ do
 			end
 		end
 		for i, def in ipairs(FILTER_DEFS) do
-			local b = mBtn(pCs, UDim2.fromOffset(72, 26), UDim2.fromOffset(5 + (i - 1) * 74, 246), Color3.fromRGB(58, 58, 58), def[2], Color3.fromRGB(170, 170, 170), 9)
+			local b = mBtn(pMain, UDim2.fromOffset(72, 26), UDim2.fromOffset(5 + (i - 1) * 74, 420), Color3.fromRGB(58, 58, 58), def[2], Color3.fromRGB(170, 170, 170), 9)
 			local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(0, 13); corner.Parent = b
 			b.MouseButton1Click:Connect(function()
 				seqFilter[def[1]] = not seqFilter[def[1]]
@@ -1907,6 +1907,9 @@ do
 				end
 			end
 		end
+		if not idxs then
+			for ch, v in pairs(seqAttrHome) do fn.sendChannelValue(univ, ch, v, true) end
+		end
 		fn.flushAllDmxQueue()
 	end
 
@@ -1975,6 +1978,19 @@ do
 			if dimCh then
 				local v = buffer.readu8(state.univBuffers[state.universe], dimCh - 1)
 				seqHome[dimCh] = v > 0 and v or 255
+			end
+		end
+		-- catat nilai atribut (warna, effect, gobo, prisma) sebelum CS jalan, buat dibalikin pas STOP
+		seqAttrHome = {}
+		for _, item in ipairs(state.patchedByUniv[state.universe] or {}) do
+			for _, keys in pairs(FILTER_KEYS) do
+				for _, key in ipairs(keys) do
+					local off = item.Profile[key]
+					if type(off) == "number" then
+						local ch = item.Address + off
+						seqAttrHome[ch] = buffer.readu8(state.univBuffers[state.universe], ch - 1)
+					end
+				end
 			end
 		end
 		seqTask = task.spawn(function()
