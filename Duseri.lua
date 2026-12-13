@@ -1,4 +1,4 @@
--- DMX Controller UI (380x400) - Bltadex F9 & Delta Safe Fix Version
+-- DMX Controller UI (380x400) - Bladex F9 & Delta Safe Fix Version
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -292,6 +292,33 @@ do
 		return out
 	end
 
+	-- rapiin step dari autosave (key attrs dari JSON jadi string, dan step lama = array idx)
+	local function normalizeSeq(rawSeq: any): { any }
+		local out = {}
+		if type(rawSeq) ~= "table" then return out end
+		for _, st in ipairs(rawSeq) do
+			if type(st) == "table" then
+				if type(st.idxs) == "table" then
+					local attrs = {}
+					if type(st.attrs) == "table" then
+						for k, av in pairs(st.attrs) do
+							local ik = tonumber(k)
+							if ik and type(av) == "table" then attrs[ik] = av end
+						end
+					end
+					local idxs = {}
+					for _, v in ipairs(st.idxs) do table.insert(idxs, tonumber(v) or v) end
+					table.insert(out, { idxs = idxs, attrs = attrs })
+				else
+					local idxs = {}
+					for _, v in ipairs(st) do table.insert(idxs, tonumber(v) or v) end
+					table.insert(out, { idxs = idxs, attrs = {} })
+				end
+			end
+		end
+		return out
+	end
+
 	local function deserializeUnivMap(rawMap: any): { [number]: { [number]: any } }
 		local out: { [number]: { [number]: any } } = {}
 		if type(rawMap) ~= "table" then return out end
@@ -479,7 +506,8 @@ do
 			for sIdx, sl in pairs(slots) do
 				local raw = data.chaseSlotsByUniv and data.chaseSlotsByUniv[tostring(u)] and data.chaseSlotsByUniv[tostring(u)][tostring(sIdx)]
 				if type(raw) == "table" then
-					if type(raw.seq) == "table" then sl.seq = raw.seq end
+					if type(raw.seq) == "table" then sl.seq = normalizeSeq(raw.seq) end
+					if type(raw.filter) == "table" then sl.filter = { dim = raw.filter.dim == true, color = raw.filter.color == true, effect = raw.filter.effect == true, gobo = raw.filter.gobo == true, prism = raw.filter.prism == true } end
 					if type(raw.seqDur) == "number" then sl.seqDur = raw.seqDur end
 					if type(raw.seqLoop) == "boolean" then sl.seqLoop = raw.seqLoop end
 				end
@@ -1668,11 +1696,23 @@ do
 	csTitle.Font = Enum.Font.Code; csTitle.TextSize = 12; csTitle.TextColor3 = Color3.fromRGB(205, 220, 255)
 	csTitle.TextXAlignment = Enum.TextXAlignment.Left; csTitle.Text = "CS Sequencer (dimmer)"; csTitle.ZIndex = 6; csTitle.Parent = pCs
 
-	local seqSteps: { { number } } = {}
+	local seqSteps: { any } = {}
 	local seqDur = 0.2
 	local seqLoop = false
 	local seqTask = nil
 	local seqHome: { [number]: number } = {}
+	local DEFAULT_FILTER = { dim = true, color = true, effect = true, gobo = false, prism = false }
+	local function copyFilter(f: any)
+		return { dim = f.dim == true, color = f.color == true, effect = f.effect == true, gobo = f.gobo == true, prism = f.prism == true }
+	end
+	local seqFilter = copyFilter(DEFAULT_FILTER)
+	local FILTER_KEYS = {
+		color = { "Color", "Red", "Green", "Blue" },
+		effect = { "Effect", "Effect2", "Speed" },
+		gobo = { "Gobo" },
+		prism = { "Prism", "PrismRot", "Focus" },
+	}
+	local GROUP_OF = { Color = "color", Red = "color", Green = "color", Blue = "color", Effect = "effect", Effect2 = "effect", Speed = "effect", Gobo = "gobo", Prism = "prism", PrismRot = "prism", Focus = "prism" }
 
 	local seqLabel = Instance.new("TextLabel")
 	seqLabel.Size = UDim2.new(1, -10, 0, 20); seqLabel.Position = UDim2.fromOffset(5, 30); seqLabel.BackgroundTransparency = 1
@@ -1719,6 +1759,7 @@ do
 			sl.seq = seqSteps
 			sl.seqDur = seqDur
 			sl.seqLoop = seqLoop
+			sl.filter = copyFilter(seqFilter)
 			fn.markAutosaveDirty()
 		end
 
@@ -1735,6 +1776,8 @@ do
 			seqSteps = (sl and sl.seq) or {}
 			if sl and sl.seqDur then seqDur = sl.seqDur end
 			if sl and sl.seqLoop ~= nil then seqLoop = sl.seqLoop end
+			seqFilter = copyFilter((sl and sl.filter) or DEFAULT_FILTER)
+			if fn.filterRefresh then fn.filterRefresh() end
 			loopB.Text = seqLoop and "LOOP ON" or "LOOP OFF"
 			fn.setLiveStatus("Target CS" .. i .. " • " .. #seqSteps .. " step")
 			seqChipRefresh()
@@ -1766,10 +1809,34 @@ do
 			local c = mkSeqBtn(5 + (i - 1) * 70, 214, 66, "CS" .. i, function() fn.selectSeqTarget(i) end)
 			table.insert(seqChips, c)
 		end
+		-- chip filter: dimmer / warna / effect / gobo / prisma (per slot)
+		local FILTER_DEFS = { { "dim", "dimmer" }, { "color", "Colour" }, { "effect", "Effect" }, { "gobo", "Gobo" }, { "prism", "Prisma" } }
+		local filterChips = {}
+		fn.filterRefresh = function()
+			for _, fc in ipairs(filterChips) do
+				local on = seqFilter[fc.key] == true
+				fc.btn.BackgroundColor3 = on and Color3.fromRGB(0, 125, 143) or Color3.fromRGB(58, 58, 58)
+				fc.btn.TextColor3 = on and Color3.fromRGB(240, 250, 255) or Color3.fromRGB(170, 170, 170)
+			end
+		end
+		for i, def in ipairs(FILTER_DEFS) do
+			local b = mBtn(pCs, UDim2.fromOffset(72, 26), UDim2.fromOffset(5 + (i - 1) * 74, 246), Color3.fromRGB(58, 58, 58), def[2], Color3.fromRGB(170, 170, 170), 9)
+			local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(0, 13); corner.Parent = b
+			b.MouseButton1Click:Connect(function()
+				seqFilter[def[1]] = not seqFilter[def[1]]
+				fn.stashSeq(seqSel)
+				fn.filterRefresh()
+				fn.setLiveStatus("Filter " .. def[2] .. (seqFilter[def[1]] and " ON" or " OFF"))
+			end)
+			table.insert(filterChips, { key = def[1], btn = b })
+		end
+
 		local sl1 = getSlot(1)
 		if sl1 and sl1.seq then seqSteps = sl1.seq end
 		if sl1 and sl1.seqDur then seqDur = sl1.seqDur end
 		if sl1 and sl1.seqLoop ~= nil then seqLoop = sl1.seqLoop end
+		if sl1 and sl1.filter then seqFilter = copyFilter(sl1.filter) end
+		fn.filterRefresh()
 		loopB.Text = seqLoop and "LOOP ON" or "LOOP OFF"
 		seqChipRefresh()
 
@@ -1808,15 +1875,17 @@ do
 		if seqChipRefresh then seqChipRefresh() end
 	end
 
-	local function seqApply(step: { number }?)
+	local function seqApply(step: any?)
 		local univ = state.universe
+		local idxs = nil
+		if step then idxs = step.idxs or step end
 		for _, item in ipairs(state.patchedByUniv[univ] or {}) do
 			local dimCh = fn.getDimmerChannel(item)
-			if dimCh then
+			if dimCh and seqFilter.dim then
 				local val
-				if step then
+				if idxs then
 					val = 0
-					for _, idx in ipairs(step) do
+					for _, idx in ipairs(idxs) do
 						if idx == item.Index then val = 255; break end
 					end
 				else
@@ -1824,6 +1893,18 @@ do
 					val = seqHome[dimCh] or 255
 				end
 				fn.sendChannelValue(univ, dimCh, val, true)
+			end
+			-- atribut per step (warna, effect, gobo, prisma) sesuai filter
+			if idxs and step.attrs then
+				local av = step.attrs[item.Index]
+				if av then
+					for key, val in pairs(av) do
+						local off = item.Profile[key]
+						if type(off) == "number" and seqFilter[GROUP_OF[key]] == true then
+							fn.sendChannelValue(univ, item.Address + off, val, true)
+						end
+					end
+				end
 			end
 		end
 		fn.flushAllDmxQueue()
@@ -1846,19 +1927,36 @@ do
 
 	mkSeqBtn(5, 56, 96, "CAPTURE", function()
 		local idxs = {}
+		local attrs = {}
 		local univ = state.universe
 		local buf = state.univBuffers[univ]
 		for _, item in ipairs(state.patchedByUniv[univ] or {}) do
 			local dimCh = fn.getDimmerChannel(item)
-			if dimCh and buf and buffer.readu8(buf, dimCh - 1) > 0 then table.insert(idxs, item.Index) end
+			if dimCh and buf and buffer.readu8(buf, dimCh - 1) > 0 then
+				table.insert(idxs, item.Index)
+				-- simpan atribut yang filter-nya nyala
+				local av = {}
+				for group, keys in pairs(FILTER_KEYS) do
+					if seqFilter[group] then
+						for _, key in ipairs(keys) do
+							local off = item.Profile[key]
+							if type(off) == "number" then
+								av[key] = buffer.readu8(buf, item.Address + off - 1)
+							end
+						end
+					end
+				end
+				attrs[item.Index] = av
+			end
 		end
 		if #idxs == 0 then
 			fn.setLiveStatus("Tidak ada fixture yang nyala")
 			return
 		end
-		table.insert(seqSteps, idxs)
+		table.insert(seqSteps, { idxs = idxs, attrs = attrs })
 		fn.stashSeq(seqSel)
 		seqRefresh()
+		fn.setLiveStatus("Step " .. #seqSteps .. " • " .. #idxs .. " fixture")
 	end)
 
 	fn.seqStop = seqStop
@@ -1881,9 +1979,12 @@ do
 		end
 		seqTask = task.spawn(function()
 			repeat
-				for _, step in ipairs(seqSteps) do
+				-- jadwal berdasarkan waktu (bukan task.wait per step) biar tempo nggak molor/nyendat
+				local t0 = os.clock()
+				for k, step in ipairs(seqSteps) do
 					seqApply(step)
-					task.wait(seqDur)
+					local rest = (t0 + k * seqDur) - os.clock()
+					if rest > 0 then task.wait(rest) end
 				end
 			until not seqLoop
 			seqApply(nil)
@@ -2732,6 +2833,106 @@ do
 		fn.markAutosaveDirty()
 		fn.refreshGridAndLabels()
 	end)
+
+	-- ===== Floating PLAY panel (pill bawah: CS1–CS5, C1–C6, OFF) =====
+	do
+		local Players = game:GetService("Players")
+		local UIS = game:GetService("UserInputService")
+		local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
+		local old = pg:FindFirstChild("DMXPlayPanel")
+		if old then old:Destroy() end
+
+		local psg = Instance.new("ScreenGui")
+		psg.Name = "DMXPlayPanel"; psg.ResetOnSpawn = false; psg.DisplayOrder = 60
+		psg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; psg.Parent = pg
+
+		local PANEL_W, PANEL_H = 380, 44
+		local pf = Instance.new("Frame")
+		pf.Size = UDim2.fromOffset(PANEL_W, PANEL_H)
+		pf.AnchorPoint = Vector2.new(0.5, 1)
+		pf.Position = UDim2.new(0.5, 0, 1, -16)
+		pf.BackgroundColor3 = Color3.fromRGB(16, 19, 26); pf.BackgroundTransparency = 0.1; pf.BorderSizePixel = 0
+		pf.Active = true; pf.Parent = psg
+		local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(0, PANEL_H / 2); corner.Parent = pf
+		local stroke = Instance.new("UIStroke"); stroke.Color = Color3.fromRGB(60, 80, 110); stroke.Thickness = 1; stroke.Parent = pf
+
+		-- gagang geser (≡)
+		local handle = Instance.new("TextButton")
+		handle.Size = UDim2.fromOffset(28, 34); handle.Position = UDim2.fromOffset(6, 5)
+		handle.BackgroundTransparency = 1; handle.Text = "≡"; handle.Font = Enum.Font.Code; handle.TextSize = 18
+		handle.TextColor3 = Color3.fromRGB(165, 225, 255); handle.AutoButtonColor = false; handle.Parent = pf
+
+		local dragging, dragStart, startPos = false, nil, nil
+		handle.InputBegan:Connect(function(inp)
+			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+				dragging = true; dragStart = inp.Position; startPos = pf.Position
+			end
+		end)
+		UIS.InputChanged:Connect(function(inp)
+			if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+				local d = inp.Position - dragStart
+				pf.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+			end
+		end)
+		UIS.InputEnded:Connect(function(inp)
+			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then dragging = false end
+		end)
+
+		-- area tombol bisa digeser ke samping
+		local scroll = Instance.new("ScrollingFrame")
+		scroll.Position = UDim2.fromOffset(38, 4); scroll.Size = UDim2.fromOffset(PANEL_W - 44, PANEL_H - 8)
+		scroll.BackgroundTransparency = 1; scroll.BorderSizePixel = 0
+		scroll.ScrollBarThickness = 3; scroll.ScrollingDirection = Enum.ScrollingDirection.X
+		scroll.CanvasSize = UDim2.fromOffset(660, 0); scroll.Parent = pf
+
+		local function pbtn(x, w, text, color, onClick)
+			local b = Instance.new("TextButton")
+			b.Position = UDim2.fromOffset(x, 0); b.Size = UDim2.fromOffset(w, PANEL_H - 8)
+			b.BackgroundColor3 = color; b.BorderSizePixel = 0; b.AutoButtonColor = true
+			b.Text = text; b.Font = Enum.Font.Code; b.TextSize = 11; b.TextColor3 = Color3.fromRGB(225, 235, 250)
+			local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 12); c.Parent = b
+			b.Parent = scroll
+			b.MouseButton1Click:Connect(onClick)
+			return b
+		end
+
+		local x = 0
+		-- CS1–CS5: klik = pilih target + play, klik lagi yang lagi main = STOP
+		for i = 1, 5 do
+			pbtn(x, 52, "CS" .. i, Color3.fromRGB(34, 42, 56), function()
+				if fn.seqIsRunning() and fn.getSeqSel() == i then
+					fn.seqStop()
+				else
+					fn.selectSeqTarget(i)
+					fn.seqPlay()
+				end
+				fn.refreshMainSlotsUI()
+			end)
+			x = x + 56
+		end
+		-- C1–C6: recall cue, sama kayak tombol C di Main
+		for i = 1, 6 do
+			pbtn(x, 46, "C" .. i, Color3.fromRGB(28, 34, 46), function()
+				fn.ensureUniverse(state.universe)
+				local ex = state.cueSlotsByUniv[state.universe][i]
+				if not ex then fn.setLiveStatus("C" .. i .. " kosong"); return end
+				if state.activeCueSlot == i then
+					fn.stopActiveCue(state.universe, ex)
+				else
+					fn.applySceneSnapshot(state.universe, ex, CUE_TRANSITION_DURATION)
+					state.activeCueSlot = i
+				end
+				fn.refreshMainSlotsUI()
+			end)
+			x = x + 50
+		end
+		-- OFF: matiin chase + CS yang lagi main
+		pbtn(x, 52, "OFF", Color3.fromRGB(92, 36, 40), function()
+			fn.stopDimmerChase(true, false, false)
+			if fn.seqIsRunning() then fn.seqStop() end
+			fn.refreshMainSlotsUI()
+		end)
+	end
 
 	if loadedAutosave then
 		for u, list in pairs(state.patchedByUniv) do
